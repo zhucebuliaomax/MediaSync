@@ -9,6 +9,9 @@ from typing import Any
 from mediasync.config import settings
 
 
+DELIVERY_RETENTION = 100
+
+
 def connect() -> sqlite3.Connection:
     path = Path(settings.database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,6 +46,7 @@ def init_db() -> None:
             );
             """
         )
+        _prune_deliveries(conn)
 
 
 def now() -> str:
@@ -83,12 +87,21 @@ def begin_delivery(data: dict[str, Any]) -> tuple[int, bool]:
                     data["plex_user"], data["request_body"], "processing", "",
                 ),
             )
+            _prune_deliveries(conn)
             return int(cursor.lastrowid), True
         except sqlite3.IntegrityError:
             row = conn.execute(
                 "SELECT id FROM deliveries WHERE event_key = ?", (data["event_key"],)
             ).fetchone()
             return int(row["id"]), False
+
+
+def _prune_deliveries(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "DELETE FROM deliveries WHERE id NOT IN "
+        "(SELECT id FROM deliveries ORDER BY id DESC LIMIT ?)",
+        (DELIVERY_RETENTION,),
+    )
 
 
 def finish_delivery(delivery_id: int, status: str, result: str) -> None:
@@ -109,4 +122,3 @@ def recent_deliveries(limit: int) -> list[sqlite3.Row]:
 def delivery_by_id(delivery_id: int) -> sqlite3.Row | None:
     with connect() as conn:
         return conn.execute("SELECT * FROM deliveries WHERE id = ?", (delivery_id,)).fetchone()
-

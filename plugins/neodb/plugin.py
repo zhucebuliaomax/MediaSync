@@ -40,7 +40,10 @@ class NeoDBPlugin:
                 label="Client ID",
                 required=True,
                 placeholder="填写 NeoDB OAuth 应用的 Client ID",
-                help_text="请先在 NeoDB 注册 OAuth 应用，并填写返回的 Client ID。",
+                help_text=(
+                    "按照 NeoDB 文档注册 OAuth 应用，填写返回的 Client ID 和 "
+                    "Client Secret，点此前往。"
+                ),
                 persist=False,
             ),
             SettingField(
@@ -49,7 +52,6 @@ class NeoDBPlugin:
                 secret=True,
                 required=True,
                 placeholder="填写 NeoDB OAuth 应用的 Client Secret",
-                help_text="已有 Secret 留空即可保留；填写新值会覆盖。",
                 persist=False,
             ),
         ),

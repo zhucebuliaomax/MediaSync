@@ -138,21 +138,18 @@ class DoubanPlugin:
                 label="豆瓣 Cookie",
                 secret=True,
                 required=True,
-                placeholder="粘贴浏览器中 douban.com 的完整 Cookie",
-                help_text=(
-                    "Cookie 必须包含 dbcl2 和 ck。凭据只会发往豆瓣，"
-                    "不会写入 webhook 日志或发送给 IMDb 转换服务。"
-                ),
+                placeholder="粘贴 Cookie",
+                help_text="点击前往豆瓣。",
             ),
             SettingField(
                 key="api_key",
-                label="DoubanInfo API Key",
+                label="豆影 API Key",
                 secret=True,
                 required=True,
-                placeholder="填写 DoubanInfo API Key",
+                placeholder="粘贴 API Key",
                 help_text=(
-                    "用于把 IMDb 编号转换为豆瓣条目。Key 不会写入 webhook 日志；"
-                    "插件会缓存转换结果并限制请求频率。"
+                    "豆影 API 用于查询豆瓣条目，点此获取。"
+                    "插件会缓存转换结果以降低请求频率。"
                 ),
             ),
         ),
@@ -166,9 +163,33 @@ class DoubanPlugin:
     async def validate_settings(
         self, values: dict[str, str], context: PluginContext
     ) -> None:
-        parse_cookie(values.get("cookie", ""))
-        if not values.get("api_key", "").strip():
-            raise RuntimeError("DoubanInfo API Key 不能为空")
+        api_key = values.get("api_key", "").strip()
+        if not api_key:
+            raise RuntimeError("豆影 API 出错：API Key 不能为空")
+
+        # Validation deliberately bypasses the persistent conversion cache. The
+        # fixed IMDb item is only a health check and must never be saved there.
+        try:
+            query = urlencode({"url": "tt0111161", "key": api_key})
+            resolver_url = f"{DOUBANINFO_URL}?{query}&format&douban"
+            async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+                response = await client.get(
+                    resolver_url,
+                    headers={"Accept": "text/plain", "User-Agent": USER_AGENT},
+                )
+            response.raise_for_status()
+            subject_id = extract_subject_id(response.text)
+            if not subject_id:
+                raise RuntimeError("未返回豆瓣条目链接")
+        except Exception as exc:
+            raise RuntimeError(f"豆影 API 出错：{exc}") from exc
+
+        try:
+            cookies = parse_cookie(values.get("cookie", ""))
+            async with self._douban_client(cookies) as client:
+                await self._interest_form(client, subject_id)
+        except Exception as exc:
+            raise RuntimeError(f"豆瓣 Cookie 出错：{exc}") from exc
 
     def _load_cache(self) -> dict[str, Any]:
         if not self.cache_path.is_file():

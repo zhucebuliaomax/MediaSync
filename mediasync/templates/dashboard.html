@@ -6,71 +6,90 @@
   <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">退出</button></form>
 </header>
 {% if notice %}<p class="alert">{{ notice }}</p>{% endif %}
+{% if error %}<p class="alert error" id="page-error">{{ error }}</p>{% endif %}
 
 <section class="card required">
-  <h2>1. TMDB 元数据 API <span class="required-label">必填</span></h2>
-  <p class="muted">用于统一编号、查询剧集总数并判断在看/看过。此 token 仅需应用级读取权限。</p>
+  <h2>TMDB 元数据 API <span class="required-label">必填</span></h2>
+  <p class="muted">用于统一编号、查询剧集总数，<a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">点此获取</a>。</p>
   <p>{% if tmdb_api_configured %}<span class="dot ok"></span>已配置并验证{% else %}<span class="dot bad"></span>尚未配置，webhook 只能记录失败日志{% endif %}</p>
-  <form method="post" action="/settings/tmdb/api-token">
+  <form method="post" action="/settings/tmdb/api-token" class="credential-editor{% if tmdb_api_configured and edit != 'tmdb_api' %} is-configured{% endif %}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>API Read Access Token<input name="token" type="password" required autocomplete="off" placeholder="粘贴 TMDB Bearer token"></label>
-    <button type="submit">验证并保存</button>
+    <div class="credential-fields">
+      <label>API 读访问令牌<input name="token" type="password" required autocomplete="off" placeholder="粘贴 API 读访问令牌，不是 API 密钥"></label>
+    </div>
+    <button type="submit" class="save-credential">验证并保存</button>
+    <button type="button" class="change-credential">更改令牌</button>
   </form>
 </section>
 
-<section class="card">
-  <h2>2. 标注模块</h2>
-  <p class="muted">插件由本地插件目录动态发现；可以全部关闭，关闭后仍解析 TMDB 状态并保存日志。</p>
+<section class="card plugins-card">
+  <h2>插件模块</h2>
+  <p class="muted">每个插件会在配置验证或账号登录成功后自动启用，无需单独开关。</p>
   {% if plugin_problems %}
-    {% for problem in plugin_problems %}<p class="alert">{{ problem.filename }}：{{ problem.message }}</p>{% endfor %}
+    {% for problem in plugin_problems %}<p class="alert error">{{ problem.filename }}：{{ problem.message }}</p>{% endfor %}
   {% endif %}
-  <form method="post" action="/settings/modules">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    {% for item in plugins %}
-      <label class="check"><input type="checkbox" name="plugin_{{ item.manifest.plugin_id }}" {% if item.enabled %}checked{% endif %}>启用 {{ item.manifest.name }}（{{ item.manifest.capabilities|sort|join('、') }}）</label>
-      <p class="hint">{{ item.manifest.description }}</p>
-    {% else %}<p class="muted">当前没有可用插件。请将 .py 插件放入映射的 plugins 目录。</p>{% endfor %}
-    <button type="submit">保存模块设置</button>
-  </form>
-</section>
 
-<div class="connections">
-{% for item in plugins %}
-  <section class="card">
-    <h2>{{ loop.index + 2 }}. {{ item.manifest.name }} 插件</h2>
-    {% if item.identity %}
-      <p><span class="dot {% if item.identity.invalid %}bad{% else %}ok{% endif %}"></span>{{ item.identity.display_name or item.identity.username or item.identity.name or item.identity.handle or item.manifest.name ~ " 用户" }}</p>
-      <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">断开 {{ item.manifest.name }}</button></form>
-    {% else %}
-      {% if item.auth_available %}<a class="button" href="/oauth/plugins/{{ item.manifest.plugin_id }}/start">登录 {{ item.manifest.name }}</a>{% endif %}
-      {% if not item.auth_available and not item.manifest.settings %}<p class="muted">该插件当前不提供可用的账号配置方式。</p>{% endif %}
-    {% endif %}
-    {% if item.manifest.settings %}
-    <details {% if not item.auth_available %}open{% endif %}>
-      <summary>编辑配置</summary>
-      <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/settings">
+  <div class="connections">
+  {% for item in plugins %}
+    <section class="plugin-card">
+      <h2>{{ item.manifest.name }} 插件</h2>
+      <p class="muted">{{ item.manifest.description }}</p>
+
+      {% if item.identity %}
+        <p><span class="dot {% if item.identity.invalid %}bad{% else %}ok{% endif %}"></span>{{ item.identity.display_name or item.identity.username or item.identity.name or item.identity.handle or item.manifest.name ~ " 用户" }}</p>
+        <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">断开 {{ item.manifest.name }}</button></form>
+      {% else %}
+        {% if item.auth_available %}<a class="button" href="/oauth/plugins/{{ item.manifest.plugin_id }}/start">登录 {{ item.manifest.name }}</a>{% endif %}
+        {% if not item.auth_available and not item.manifest.settings %}<p class="muted">该插件当前不提供可用的账号配置方式。</p>{% endif %}
+      {% endif %}
+
+      {% if item.manifest.settings %}
+      <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/settings" class="credential-editor plugin-settings{% if item.settings_configured and edit != item.manifest.plugin_id %} is-configured{% endif %}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        {% for field in item.manifest.settings %}
-          <label>{{ field.label }}<input name="{{ field.key }}" type="{% if field.secret %}password{% else %}text{% endif %}" {% if field.required and not item['values'].get(field.key) %}required{% endif %} autocomplete="off" {% if not field.secret %}value="{{ item['values'].get(field.key, '') }}"{% endif %} placeholder="{% if field.secret and item['values'].get(field.key) %}留空以保留现有值{% else %}{{ field.placeholder }}{% endif %}"></label>
-          {% if field.help_text %}<p class="hint">{{ field.help_text }}</p>{% endif %}
-        {% endfor %}
-        <button type="submit">验证并保存</button>
+        <div class="configured-summary">
+          {% for field in item.manifest.settings %}
+            <p><span class="dot ok"></span>{{ field.label }} 已配置</p>
+          {% endfor %}
+        </div>
+        <div class="credential-fields">
+          {% for field in item.manifest.settings %}
+            <label>{{ field.label }}<input name="{{ field.key }}" type="{% if field.secret %}password{% else %}text{% endif %}" {% if field.required and not item['values'].get(field.key) %}required{% endif %} autocomplete="off" {% if not field.secret %}value="{{ item['values'].get(field.key, '') }}"{% endif %} placeholder="{{ field.placeholder }}"></label>
+            {% if item.manifest.plugin_id == 'douban' and field.key == 'cookie' %}
+              <p class="hint"><a href="https://movie.douban.com" target="_blank" rel="noopener noreferrer">点击前往豆瓣</a>。</p>
+            {% elif item.manifest.plugin_id == 'douban' and field.key == 'api_key' %}
+              <p class="hint">豆影 API 用于查询豆瓣条目，<a href="https://doubaninfo.com/user/dashboard.php" target="_blank" rel="noopener noreferrer">点此获取</a>。插件会缓存转换结果以降低请求频率。</p>
+            {% elif item.manifest.plugin_id == 'neodb' and field.key == 'client_id' %}
+              <p class="hint">按照 NeoDB 文档注册 OAuth 应用，填写返回的 Client ID 和 Client Secret，<a href="https://neodb.net/api/" target="_blank" rel="noopener noreferrer">点此前往</a>。</p>
+            {% elif field.help_text %}<p class="hint">{{ field.help_text }}</p>{% endif %}
+          {% endfor %}
+        </div>
+        <button type="submit" class="save-credential">验证并保存</button>
+        <button type="button" class="change-credential">更换令牌</button>
       </form>
-    </details>
-    {% endif %}
-  </section>
-{% endfor %}
-</div>
+      {% endif %}
+    </section>
+  {% else %}
+    <p class="muted">当前没有可用插件。请将 .py 插件放入映射的 plugins 目录。</p>
+  {% endfor %}
+  </div>
+</section>
 
 <section class="card">
   <h2>最近 webhook 日志</h2>
-  <div class="table-wrap"><table>
-    <thead><tr><th>时间</th><th>事件</th><th>媒体</th><th>编号</th><th>状态</th><th></th></tr></thead>
-    <tbody>
-    {% for row in deliveries %}
-      <tr><td>{{ row.received_at[:19].replace('T',' ') }}</td><td>{{ row.event_type }}</td><td>{{ row.media_title }}</td><td><code>{{ row.media_ids }}</code></td><td><span class="status {{ row.status }}">{{ row.status }}</span></td><td><a href="/logs/{{ row.id }}">详情</a></td></tr>
-    {% else %}<tr><td colspan="6" class="muted">尚未收到 webhook</td></tr>{% endfor %}
-    </tbody>
-  </table></div>
+  {% include "log_table.html" %}
+  <p class="more-link"><a href="/logs">查看更多</a></p>
 </section>
+
+<script>
+  document.querySelectorAll('.change-credential').forEach((button) => {
+    button.addEventListener('click', () => {
+      const editor = button.closest('.credential-editor');
+      editor.classList.remove('is-configured');
+      const firstInput = editor.querySelector('.credential-fields input:not([type="hidden"])');
+      if (firstInput) firstInput.focus();
+    });
+  });
+  const pageError = document.getElementById('page-error');
+  if (pageError) window.alert(pageError.textContent.trim());
+</script>
 {% endblock %}

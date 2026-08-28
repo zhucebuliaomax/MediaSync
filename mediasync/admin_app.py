@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import hmac
+import json
 import logging
 import secrets
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -18,7 +20,6 @@ from mediasync.synccore.plugin_loader import (
     context_for,
     discover,
     get_plugin,
-    is_enabled,
     setting_key,
 )
 from mediasync.synccore.tmdb import TMDBClient
@@ -123,12 +124,16 @@ async def plugin_view(plugin: Any) -> dict[str, Any]:
     auth_available = callable(auth_method) and (
         not callable(availability) or bool(availability(context))
     )
+    required_settings = [field for field in plugin.manifest.settings if field.required]
+    settings_configured = bool(required_settings) and all(
+        context.get(field.key) for field in required_settings
+    )
     return {
         "manifest": plugin.manifest,
-        "enabled": is_enabled(plugin.manifest.plugin_id),
         "identity": identity,
         "auth_available": auth_available,
         "configured": any(context.get(key) for key in plugin.manifest.credential_keys),
+        "settings_configured": settings_configured,
         "values": context.values,
     }
 
@@ -147,28 +152,12 @@ async def dashboard(request: Request):
             "tmdb_api_configured": bool(db.get_setting("tmdb_api_token")),
             "plugins": plugin_views,
             "plugin_problems": plugin_problems,
-            "deliveries": db.recent_deliveries(settings.log_limit),
+            "deliveries": db.recent_deliveries(5),
             "notice": request.query_params.get("notice"),
+            "error": request.query_params.get("error"),
+            "edit": request.query_params.get("edit"),
         },
     )
-
-
-@app.post("/settings/modules")
-async def save_modules(
-    request: Request,
-    csrf: str = Form(...),
-):
-    require_auth(request)
-    check_csrf(request, csrf)
-    form = await request.form()
-    plugins, _ = discover()
-    for plugin in plugins:
-        plugin_id = plugin.manifest.plugin_id
-        db.set_setting(
-            setting_key(plugin_id, "enabled"),
-            "1" if form.get(f"plugin_{plugin_id}") else "0",
-        )
-    return redirect("/?notice=标注模块设置已保存")
 
 
 @app.post("/settings/tmdb/api-token")
@@ -181,7 +170,7 @@ async def save_tmdb_api_token(
     try:
         await TMDBClient(token).validate()
     except Exception:
-        return redirect("/?notice=TMDB+API+token+验证失败")
+        return redirect(f"/?{urlencode({'error': 'TMDB API 读访问令牌验证失败', 'edit': 'tmdb_api'})}")
     if db.get_setting("tmdb_api_token") != token:
         db.delete_setting(setting_key("tmdb", "session_id"))
         db.delete_setting(setting_key("tmdb", "account_id"))
@@ -196,9 +185,26 @@ async def log_detail(request: Request, delivery_id: int):
     delivery = db.delivery_by_id(delivery_id)
     if not delivery:
         raise HTTPException(status_code=404, detail="日志不存在")
-    return templates.TemplateResponse(
-        request, "log_detail.html", {"delivery": delivery, "csrf": csrf_token(request)}
-    )
+    try:
+        request_body = json.dumps(
+            json.loads(delivery["request_body"]), ensure_ascii=False, indent=2
+        )
+    except (TypeError, ValueError):
+        request_body = delivery["request_body"]
+    return templates.TemplateResponse(request, "log_detail.html", {
+        "delivery": delivery,
+        "request_body": request_body,
+        "csrf": csrf_token(request),
+    })
+
+
+@app.get("/logs", response_class=HTMLResponse)
+async def logs(request: Request):
+    require_auth(request)
+    return templates.TemplateResponse(request, "logs.html", {
+        "deliveries": db.recent_deliveries(100),
+        "csrf": csrf_token(request),
+    })
 
 
 @app.post("/plugins/{plugin_id}/settings")
@@ -227,9 +233,10 @@ async def save_plugin_settings(
         configurator = getattr(plugin, "configure_settings", None)
         if callable(configurator):
             await configurator(updates, context_for(plugin, updates))
-    except Exception:
+    except Exception as exc:
         logger.exception("插件 %s 配置失败", plugin_id)
-        return redirect(f"/?notice={plugin.manifest.name}+配置失败，请查看容器日志")
+        message = str(exc) or f"{plugin.manifest.name} 配置失败"
+        return redirect(f"/?{urlencode({'error': message, 'edit': plugin_id})}")
     for key, value in updates.items():
         field = next(item for item in plugin.manifest.settings if item.key == key)
         if not field.persist:
@@ -238,6 +245,7 @@ async def save_plugin_settings(
             db.set_setting(setting_key(plugin_id, key), value)
         else:
             db.delete_setting(setting_key(plugin_id, key))
+    db.set_setting(setting_key(plugin_id, "enabled"), "1")
     return redirect(f"/?notice={plugin.manifest.name}+配置已保存")
 
 
@@ -252,6 +260,7 @@ async def disconnect_plugin(
         raise HTTPException(status_code=404, detail="插件不存在")
     for key in plugin.manifest.credential_keys:
         db.delete_setting(setting_key(plugin_id, key))
+    db.set_setting(setting_key(plugin_id, "enabled"), "0")
     return redirect(f"/?notice=已断开+{plugin.manifest.name}")
 
 
@@ -306,6 +315,7 @@ async def plugin_oauth_callback(request: Request, plugin_id: str):
         if key not in plugin.manifest.credential_keys:
             continue
         db.set_setting(setting_key(plugin_id, key), str(value))
+    db.set_setting(setting_key(plugin_id, "enabled"), "1")
     return redirect(f"/?notice={plugin.manifest.name}+登录成功")
 
 

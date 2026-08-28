@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from datetime import datetime, timezone
 
 import httpx
@@ -150,3 +152,39 @@ async def test_resolver_uses_bare_flags_and_never_contains_cookie(tmp_path, monk
     seen_query = b""
     assert await plugin._resolve_subject_id("tt0159883", API_KEY) == "1857662"
     assert seen_query == b""
+
+
+@pytest.mark.asyncio
+async def test_settings_validation_checks_api_then_cookie_without_caching(tmp_path, monkeypatch):
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(str(request.url))
+        if request.url.host == "doubaninfo.com":
+            assert request.url.params["url"] == "tt0111161"
+            return httpx.Response(
+                200,
+                text="https://movie.douban.com/subject/1292052/",
+            )
+        assert request.url.path == "/j/subject/1292052/interest"
+        return httpx.Response(
+            200,
+            json={"html": '<input name="rating" value="">', "interest_status": ""},
+        )
+
+    original_client = httpx.AsyncClient
+
+    def client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    plugin = DoubanPlugin()
+    plugin.cache_path = tmp_path / "subject_cache.json"
+    values = {"cookie": COOKIE, "api_key": API_KEY}
+
+    await plugin.validate_settings(values, PluginContext("douban", values, {}))
+
+    assert "doubaninfo.com" in requests[0]
+    assert "movie.douban.com" in requests[1]
+    assert not plugin.cache_path.exists()
