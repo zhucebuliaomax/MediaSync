@@ -1,0 +1,315 @@
+from __future__ import annotations
+
+import hmac
+import logging
+import secrets
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.sessions import SessionMiddleware
+
+from mediasync import db
+from mediasync.config import settings
+from mediasync.synccore.plugin_loader import (
+    context_for,
+    discover,
+    get_plugin,
+    is_enabled,
+    setting_key,
+)
+from mediasync.synccore.tmdb import TMDBClient
+
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    db.init_db()
+    yield
+
+
+app = FastAPI(title="MediaSync Admin", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.session_secret,
+    same_site="lax",
+    https_only=False,
+    max_age=86400,
+)
+app.mount("/static", StaticFiles(directory="mediasync/static"), name="static")
+templates = Jinja2Templates(directory="mediasync/templates")
+
+
+def authenticated(request: Request) -> bool:
+    return bool(request.session.get("authenticated"))
+
+
+def require_auth(request: Request) -> None:
+    if not authenticated(request):
+        raise HTTPException(status_code=401, detail="请先登录管理后台")
+
+
+def csrf_token(request: Request) -> str:
+    token = request.session.get("csrf")
+    if not token:
+        token = secrets.token_urlsafe(24)
+        request.session["csrf"] = token
+    return str(token)
+
+
+def check_csrf(request: Request, supplied: str) -> None:
+    expected = str(request.session.get("csrf") or "")
+    if not expected or not hmac.compare_digest(expected, supplied):
+        raise HTTPException(status_code=403, detail="CSRF 校验失败")
+
+
+def redirect(path: str) -> RedirectResponse:
+    return RedirectResponse(path, status_code=303)
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    if authenticated(request):
+        return redirect("/")
+    return templates.TemplateResponse(
+        request, "login.html", {"csrf": csrf_token(request), "error": None}
+    )
+
+
+@app.post("/login", response_class=HTMLResponse)
+async def login(request: Request, password: str = Form(...), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    valid = bool(settings.admin_password) and hmac.compare_digest(password, settings.admin_password)
+    if not valid:
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            {"csrf": csrf_token(request), "error": "密码错误；请确认 ADMIN_PASSWORD 已设置。"},
+            status_code=401,
+        )
+    request.session["authenticated"] = True
+    return redirect("/")
+
+
+@app.post("/logout")
+async def logout(request: Request, csrf: str = Form(...)):
+    require_auth(request)
+    check_csrf(request, csrf)
+    request.session.clear()
+    return redirect("/login")
+
+
+async def plugin_view(plugin: Any) -> dict[str, Any]:
+    context = context_for(plugin)
+    identity = None
+    identity_method = getattr(plugin, "identity", None)
+    if callable(identity_method):
+        try:
+            identity = await identity_method(context)
+        except Exception as exc:
+            identity = {"username": f"插件检查失败：{exc}", "invalid": True}
+    auth_method = getattr(plugin, "auth_start", None)
+    availability = getattr(plugin, "auth_available", None)
+    auth_available = callable(auth_method) and (
+        not callable(availability) or bool(availability(context))
+    )
+    return {
+        "manifest": plugin.manifest,
+        "enabled": is_enabled(plugin.manifest.plugin_id),
+        "identity": identity,
+        "auth_available": auth_available,
+        "configured": any(context.get(key) for key in plugin.manifest.credential_keys),
+        "values": context.values,
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+async def dashboard(request: Request):
+    if not authenticated(request):
+        return redirect("/login")
+    plugins, plugin_problems = discover()
+    plugin_views = [await plugin_view(plugin) for plugin in plugins]
+    return templates.TemplateResponse(
+        request,
+        "dashboard.html",
+        {
+            "csrf": csrf_token(request),
+            "tmdb_api_configured": bool(db.get_setting("tmdb_api_token")),
+            "plugins": plugin_views,
+            "plugin_problems": plugin_problems,
+            "deliveries": db.recent_deliveries(settings.log_limit),
+            "notice": request.query_params.get("notice"),
+        },
+    )
+
+
+@app.post("/settings/modules")
+async def save_modules(
+    request: Request,
+    csrf: str = Form(...),
+):
+    require_auth(request)
+    check_csrf(request, csrf)
+    form = await request.form()
+    plugins, _ = discover()
+    for plugin in plugins:
+        plugin_id = plugin.manifest.plugin_id
+        db.set_setting(
+            setting_key(plugin_id, "enabled"),
+            "1" if form.get(f"plugin_{plugin_id}") else "0",
+        )
+    return redirect("/?notice=标注模块设置已保存")
+
+
+@app.post("/settings/tmdb/api-token")
+async def save_tmdb_api_token(
+    request: Request, token: str = Form(...), csrf: str = Form(...)
+):
+    require_auth(request)
+    check_csrf(request, csrf)
+    token = token.strip()
+    try:
+        await TMDBClient(token).validate()
+    except Exception:
+        return redirect("/?notice=TMDB+API+token+验证失败")
+    if db.get_setting("tmdb_api_token") != token:
+        db.delete_setting(setting_key("tmdb", "session_id"))
+        db.delete_setting(setting_key("tmdb", "account_id"))
+        db.delete_setting(setting_key("tmdb", "username"))
+    db.set_setting("tmdb_api_token", token)
+    return redirect("/?notice=TMDB+API+token+已验证并保存")
+
+
+@app.get("/logs/{delivery_id}", response_class=HTMLResponse)
+async def log_detail(request: Request, delivery_id: int):
+    require_auth(request)
+    delivery = db.delivery_by_id(delivery_id)
+    if not delivery:
+        raise HTTPException(status_code=404, detail="日志不存在")
+    return templates.TemplateResponse(
+        request, "log_detail.html", {"delivery": delivery, "csrf": csrf_token(request)}
+    )
+
+
+@app.post("/plugins/{plugin_id}/settings")
+async def save_plugin_settings(
+    request: Request, plugin_id: str, csrf: str = Form(...)
+):
+    require_auth(request)
+    check_csrf(request, csrf)
+    plugin = get_plugin(plugin_id)
+    if plugin is None:
+        raise HTTPException(status_code=404, detail="插件不存在")
+    current = context_for(plugin)
+    form = await request.form()
+    updates: dict[str, str] = {}
+    for field in plugin.manifest.settings:
+        value = str(form.get(field.key) or "").strip()
+        if field.secret and not value:
+            value = current.get(field.key)
+        if field.required and not value:
+            return redirect(f"/?notice={plugin.manifest.name}+缺少必填配置")
+        updates[field.key] = value
+    try:
+        validator = getattr(plugin, "validate_settings", None)
+        if callable(validator):
+            await validator(updates, context_for(plugin, updates))
+        configurator = getattr(plugin, "configure_settings", None)
+        if callable(configurator):
+            await configurator(updates, context_for(plugin, updates))
+    except Exception:
+        logger.exception("插件 %s 配置失败", plugin_id)
+        return redirect(f"/?notice={plugin.manifest.name}+配置失败，请查看容器日志")
+    for key, value in updates.items():
+        field = next(item for item in plugin.manifest.settings if item.key == key)
+        if not field.persist:
+            continue
+        if value:
+            db.set_setting(setting_key(plugin_id, key), value)
+        else:
+            db.delete_setting(setting_key(plugin_id, key))
+    return redirect(f"/?notice={plugin.manifest.name}+配置已保存")
+
+
+@app.post("/plugins/{plugin_id}/disconnect")
+async def disconnect_plugin(
+    request: Request, plugin_id: str, csrf: str = Form(...)
+):
+    require_auth(request)
+    check_csrf(request, csrf)
+    plugin = get_plugin(plugin_id)
+    if plugin is None:
+        raise HTTPException(status_code=404, detail="插件不存在")
+    for key in plugin.manifest.credential_keys:
+        db.delete_setting(setting_key(plugin_id, key))
+    return redirect(f"/?notice=已断开+{plugin.manifest.name}")
+
+
+@app.get("/oauth/plugins/{plugin_id}/start")
+async def plugin_oauth_start(request: Request, plugin_id: str):
+    require_auth(request)
+    plugin = get_plugin(plugin_id)
+    if plugin is None or not callable(getattr(plugin, "auth_start", None)):
+        raise HTTPException(status_code=404, detail="插件不支持 OAuth")
+    state = secrets.token_urlsafe(24)
+    callback_url = oauth_callback_url(request, plugin_id)
+    try:
+        target, state_data = await plugin.auth_start(
+            context_for(plugin), callback_url, state
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    request.session[f"plugin_oauth_{plugin_id}"] = {
+        "state": state,
+        "data": state_data,
+    }
+    return RedirectResponse(target)
+
+
+@app.get("/oauth/plugins/{plugin_id}/callback")
+async def plugin_oauth_callback(request: Request, plugin_id: str):
+    require_auth(request)
+    plugin = get_plugin(plugin_id)
+    if plugin is None or not callable(getattr(plugin, "auth_callback", None)):
+        raise HTTPException(status_code=404, detail="插件不支持 OAuth")
+    saved = request.session.pop(f"plugin_oauth_{plugin_id}", {})
+    expected = str(saved.get("state") or "")
+    supplied = str(request.query_params.get("state") or "")
+    uses_state = bool(getattr(plugin, "oauth_uses_state", True))
+    invalid_state = not expected or (
+        uses_state
+        and (not supplied or not hmac.compare_digest(expected, supplied))
+    )
+    if invalid_state:
+        raise HTTPException(status_code=400, detail="OAuth state 不匹配")
+    callback_url = oauth_callback_url(request, plugin_id)
+    try:
+        values = await plugin.auth_callback(
+            context_for(plugin),
+            callback_url,
+            dict(request.query_params),
+            dict(saved.get("data") or {}),
+        )
+    except Exception:
+        return redirect(f"/?notice={plugin.manifest.name}+登录失败或未授权")
+    for key, value in values.items():
+        if key not in plugin.manifest.credential_keys:
+            continue
+        db.set_setting(setting_key(plugin_id, key), str(value))
+    return redirect(f"/?notice={plugin.manifest.name}+登录成功")
+
+
+def oauth_callback_url(request: Request, plugin_id: str) -> str:
+    if settings.admin_public_url:
+        return f"{settings.admin_public_url}/oauth/plugins/{plugin_id}/callback"
+    return str(request.url_for("plugin_oauth_callback", plugin_id=plugin_id))

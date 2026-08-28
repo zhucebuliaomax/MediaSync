@@ -1,0 +1,20 @@
+services:
+  mediasync:
+    build: .
+    restart: unless-stopped
+    container_name: mediasync
+    ports:
+      - "${WEBHOOK_BIND_PORT:-8080}:8080"
+      - "${ADMIN_BIND_PORT:-8081}:8081"
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 中设置 ADMIN_PASSWORD}
+      ADMIN_PUBLIC_URL: ${ADMIN_PUBLIC_URL:-}
+      SESSION_SECRET: ${SESSION_SECRET:?请在 .env 中设置 SESSION_SECRET}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      NEODB_BASE_URL: ${NEODB_BASE_URL:-https://neodb.social}
+      NEODB_VISIBILITY: ${NEODB_VISIBILITY:-0}
+      PLUGIN_DIR: /plugins
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ./data:/data
+      - ./plugins:/plugins

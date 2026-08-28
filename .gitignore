@@ -1,0 +1,15 @@
+*.txt
+!docs/
+!docs/plugin-request-spec.txt
+plugins/*/app_credentials.json*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+data/
+# Local example files; do not commit.
+/example/
+*.db
+*.db-shm
+*.db-wal

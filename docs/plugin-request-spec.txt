@@ -1,0 +1,226 @@
+MediaSync SyncCore 标注插件接口规范
+版本：AnnotationRequest 1.0 / Plugin API 1
+
+1. 作用范围
+
+SyncCore 当前只接收 Plex webhook。核心负责解析 Plex POST、幂等、事件过滤，并使用
+TMDB API 将电影、剧集统一为 TMDB 条目。插件不解析 Plex payload，也不自行猜测剧集是否
+完结；插件只消费标准化的 AnnotationRequest，并实现想看、在看、看过、评分中的一部分或
+全部。
+
+插件是受信任的本地 Python 代码，拥有与 MediaSync 进程相同的权限。只应安装来源可信的
+插件。
+
+2. 文件发现与热更新
+
+每个插件是 PLUGIN_DIR 下的一个独立目录，目录名必须与 plugin_id 相同，固定入口文件为
+plugin.py。例如：
+
+  plugins/
+    neodb/
+      plugin.py
+      app_credentials.json
+    tmdb/
+      plugin.py
+
+目录名以“_”开头时忽略。缺少 plugin.py、目录名与 plugin_id 不同或入口不合法时显示加载
+错误。插件可把自己的配置和运行数据放在自己的目录，避免不同插件的文件混在一起。
+
+默认 Docker Compose 将宿主机 ./plugins 映射到容器 /plugins，并允许插件写入自己的数据。
+插件目录中的任意 Python 源码变化后，刷新后台页面即可重新加载；webhook 到达时也会检查。
+重启容器同样会加载最新版本。加载失败不会阻止 SyncCore 或其他插件工作，错误会显示在
+后台，并写入相关 webhook 日志。
+
+3. 标准化请求
+
+插件 mark() 收到 mediasync.models.AnnotationRequest 冻结 dataclass。等价 JSON 示例：
+
+{
+  "schema_version": "1.0",
+  "event_key": "plex:media.scrobble:42:...",
+  "source": "plex",
+  "source_event": "media.scrobble",
+  "user": "max",
+  "occurred_at": "2026-08-29T12:34:56+00:00",
+  "media": {
+    "media_type": "show",
+    "tmdb_id": 12345,
+    "title": "示例剧集",
+    "external_ids": [
+      {"provider": "imdb", "value": "tt1234567"},
+      {"provider": "tmdb", "value": "12345"}
+    ],
+    "source_media_type": "episode",
+    "season_number": 2,
+    "episode_number": 8,
+    "is_last_episode": false
+  },
+  "status": "progress",
+  "rating": null
+}
+
+字段约定：
+
+  schema_version
+    当前固定为“1.0”。插件应拒绝自己无法兼容的主版本。
+
+  event_key
+    SyncCore 的幂等键。相同 key 只分发一次，可用于插件自己的幂等记录。
+
+  source / source_event / user / occurred_at
+    原始事件来源、来源事件名、来源用户及带时区的发生时间。插件不应依赖 Plex raw POST。
+
+  media.media_type
+    标准作品类型，只会是“movie”或“show”。episode 会归一为所属 show。
+
+  media.tmdb_id
+    标准作品 TMDB 数字 ID。show 的 ID 是整部剧的 ID，不是单集 ID。
+
+  media.title
+    经 TMDB 补全后的作品标题；只用于显示，不应作为唯一匹配键。
+
+  media.external_ids
+    标准化外部编号，元素为 ExternalId(provider, value)。固定同时包含 imdb、tmdb；若来源
+    未携带 IMDb 编号，imdb 的 value 为空字符串。tmdb 的 value 始终是 SyncCore 解析后的
+    标准作品 ID。
+
+  media.source_media_type
+    来源媒体类型，当前可能为 movie、show、season、episode。
+
+  media.season_number / episode_number / is_last_episode
+    仅剧集播放事件通常有值。is_last_episode 由 TMDB 正片季度（忽略第 0 季）判断。
+
+  status
+    null 或以下标准状态之一：
+      wishlist = 想看
+      progress = 在看
+      complete = 已看/看过
+      dropped  = 弃看（接口预留，当前 Plex 核心不会产生）
+
+  rating
+    null 或 0 到 10 的数字。null 表示本次请求不修改评分；0 表示清除评分；正数表示覆盖
+    为新评分。插件若使用不同量表，负责自行换算和取整。
+
+当前 Plex 策略：电影 scrobble => complete；普通剧集 scrobble => progress；TMDB 判断为
+最后一集 => complete；整部电影/剧的 rate => status=complete 且携带 rating。单集和单季
+rate 在分发前忽略。
+
+4. Capability 与分发
+
+manifest.capabilities 可包含 wishlist、progress、complete、dropped、rating。SyncCore 只在
+插件已启用，且请求的 status/rating 至少一项与 capability 相交时调用 mark()。插件可以只
+处理支持的字段，必须忽略请求中自己未声明或无法实现的操作。
+
+例如：只声明 rating 的 TMDB 插件不会收到单纯的 scrobble；声明 progress、complete、
+rating 的插件会收到这些状态或评分请求。
+
+5. 最小插件结构
+
+创建 plugins/my_service/plugin.py：
+
+from mediasync.models import AnnotationRequest, MarkerResult
+from mediasync.synccore.plugin_api import (
+    PLUGIN_API_VERSION, PluginContext, PluginManifest
+)
+
+class MyPlugin:
+    manifest = PluginManifest(
+        plugin_api_version=PLUGIN_API_VERSION,
+        plugin_id="my_service",
+        name="My Service",
+        description="同步在看与看过。",
+        capabilities=frozenset({"progress", "complete"}),
+    )
+
+    async def mark(
+        self, request: AnnotationRequest, context: PluginContext
+    ) -> MarkerResult:
+        # request 已标准化；在这里调用目标服务 API。
+        return MarkerResult("my_service", True, "已同步")
+
+plugin = MyPlugin()
+
+入口必须导出名为 plugin 的实例，或导出无参数 create_plugin() 工厂。plugin_id 只能包含
+字母、数字和下划线，必须与目录名相同。mark 必须是 async 方法，并返回 MarkerResult：
+
+  service   插件 ID
+  success   本插件是否成功完成本次请求
+  message   可显示、可写日志的简短结果
+  item_uuid 可选，目标服务条目 ID
+
+插件抛出的未处理异常会被 SyncCore 捕获，该插件本次结果记为失败，不影响其他插件执行。
+
+6. 后台设置声明
+
+manifest.settings 可以声明通用后台输入框：
+
+from mediasync.synccore.plugin_api import SettingField
+
+settings=(
+    SettingField(
+        key="token",
+        label="Access Token",
+        secret=True,
+        required=True,
+        placeholder="粘贴 token",
+        help_text="从目标服务的开发者设置中创建。",
+    ),
+)
+credential_keys=("token",)
+
+设置按 plugin_id 隔离存入数据库。插件通过 context.get("token") 读取，不能直接依赖
+SyncCore 数据库键。secret=True 只控制后台输入展示；值仍保存在 SQLite 中，应保护 data
+目录。credential_keys 用于“断开”时清理凭据。
+
+内置 NeoDB 插件声明必填的 client_id、client_secret。用户应先自行注册 NeoDB OAuth 应用，
+其回调地址必须是 ADMIN_PUBLIC_URL + /oauth/plugins/neodb/callback，再把获得的两项凭据填入
+后台。插件不会调用 /api/v1/apps，也不会自动注册应用。
+
+凭据保存在 plugins/neodb/app_credentials.json，文件权限为 0600，并被 .gitignore 和
+.dockerignore 排除。插件目录需要可写；无需设置 NEODB_CLIENT_ID 或 NEODB_CLIENT_SECRET
+环境变量。Client ID 可在后台直接编辑；Secret 不回显，留空表示保留原值。
+
+插件可选实现：
+
+  async validate_settings(values: dict[str, str], context: PluginContext) -> None
+    后台保存前验证。成功返回 None，失败抛异常。
+
+  async configure_settings(values: dict[str, str], context: PluginContext) -> None
+    验证后、保存通用设置前执行。插件可在这里注册第三方应用，并把专属数据写入自己的
+    目录。失败应抛异常，通用设置不会保存。
+
+  async identity(context: PluginContext) -> dict | None
+    返回账号资料供后台显示；未配置返回 None。常用显示键为 display_name、username、
+    name、handle，可用 invalid=True 标记失效。
+
+  auth_available(context: PluginContext) -> bool
+    可选，说明当前环境是否满足 OAuth 登录条件。
+
+  oauth_uses_state: bool
+    可选，默认 True。只有服务确实不会回传 state 时才设为 False；核心仍要求存在发起登录时
+    保存的 session。内置 TMDB v3 插件使用 False。
+
+  async auth_start(context, callback_url, state) -> tuple[str, dict[str, str]]
+    返回授权跳转 URL 和需要临时保存在加密 session 中的数据。
+
+  async auth_callback(context, callback_url, query, state_data) -> dict[str, str]
+    完成 OAuth，返回要保存的 credential_keys 键值。
+
+OAuth 插件的回调路径为 /oauth/plugins/{plugin_id}/callback。设置 ADMIN_PUBLIC_URL 时，
+callback_url 为“ADMIN_PUBLIC_URL + 该路径”；否则根据当前后台请求生成。NeoDB 等要求严格
+匹配回调地址的服务，应注册这个完整 URL。
+
+7. 核心只读设置
+
+context.get_core("tmdb_api_token") 可读取 SyncCore 必填的 TMDB API token；
+context.get_core("admin_public_url") 可读取后台的外部基础 URL，用于生成 OAuth 回调。插件
+不应修改核心设置。目前不向插件暴露原始 webhook、数据库连接或 Plex 专用对象。
+
+8. 兼容性规则
+
+  - Plugin API 主版本不匹配时插件拒绝加载。
+  - AnnotationRequest 新增可选字段属于向后兼容；删除字段、改名或改变语义必须升级主版本。
+  - 插件不得修改 request；所有请求 dataclass 都是 frozen。
+  - 插件应该设置 HTTP 超时，避免长期阻塞一次 webhook。
+  - 插件应该尽量幂等，并避免把 complete 降级为 progress/wishlist。
+  - 插件专属凭据文件应限制权限，并加入 .gitignore；第三方包需加入镜像 requirements。

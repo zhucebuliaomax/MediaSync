@@ -1,0 +1,9 @@
+.git
+.env
+*.txt
+data
+tests
+__pycache__
+.pytest_cache
+*.pyc
+plugins/*/app_credentials.json*
