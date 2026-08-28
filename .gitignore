@@ -2,6 +2,7 @@
 !docs/
 !docs/plugin-request-spec.txt
 plugins/*/app_credentials.json*
+plugins/douban/subject_cache.json*
 __pycache__/
 *.py[cod]
 .pytest_cache/
