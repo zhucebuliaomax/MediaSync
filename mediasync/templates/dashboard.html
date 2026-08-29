@@ -5,8 +5,8 @@
   <div><h1>MediaSync</h1><p class="muted">Plex 事件标准化与多服务同步</p></div>
   <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">退出</button></form>
 </header>
-{% if notice %}<p class="alert">{{ notice }}</p>{% endif %}
-{% if error %}<p class="alert error" id="page-error">{{ error }}</p>{% endif %}
+<div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"
+     data-notice="{{ notice or '' }}" data-error="{{ error or '' }}"></div>
 
 <section class="card required">
   <h2>TMDB 元数据 API <span class="required-label">必填</span></h2>
@@ -24,7 +24,7 @@
 
 <section class="card plugins-card">
   <h2>插件模块</h2>
-  <p class="muted">每个插件会在配置验证或账号登录成功后自动启用，无需单独开关。</p>
+  <p class="muted">验证与保存只检查模块是否可用；右上角开关决定 SyncCore 是否向该模块分发信息。</p>
   {% if plugin_problems %}
     {% for problem in plugin_problems %}<p class="alert error">{{ problem.filename }}：{{ problem.message }}</p>{% endfor %}
   {% endif %}
@@ -32,12 +32,25 @@
   <div class="connections">
   {% for item in plugins %}
     <section class="plugin-card">
-      <h2>{{ item.manifest.name }} 插件</h2>
+      <div class="plugin-heading">
+        <h2>{{ item.manifest.name }} 插件</h2>
+        <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/enabled" class="plugin-toggle-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label class="switch" title="控制 SyncCore 是否向 {{ item.manifest.name }} 分发信息">
+            <input type="checkbox" name="enabled" value="1" {% if item.enabled %}checked{% endif %} aria-label="启用 {{ item.manifest.name }}">
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="switch-state">{% if item.enabled %}启用{% else %}断开{% endif %}</span>
+          </label>
+        </form>
+      </div>
       <p class="muted">{{ item.manifest.description }}</p>
 
       {% if item.identity %}
         <p><span class="dot {% if item.identity.invalid %}bad{% else %}ok{% endif %}"></span>{{ item.identity.display_name or item.identity.username or item.identity.name or item.identity.handle or item.manifest.name ~ " 用户" }}</p>
-        <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">断开 {{ item.manifest.name }}</button></form>
+        <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/disconnect" class="account-disconnect-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="danger" type="submit">断开 {{ item.manifest.name }} 连接</button>
+        </form>
       {% else %}
         {% if item.auth_available %}<a class="button" href="/oauth/plugins/{{ item.manifest.plugin_id }}/start">登录 {{ item.manifest.name }}</a>{% endif %}
         {% if not item.auth_available and not item.manifest.settings %}<p class="muted">该插件当前不提供可用的账号配置方式。</p>{% endif %}
@@ -81,15 +94,102 @@
 </section>
 
 <script>
-  document.querySelectorAll('.change-credential').forEach((button) => {
-    button.addEventListener('click', () => {
+  const toastRoot = document.getElementById('toast-root');
+
+  function showToast(message, isError = false) {
+    if (!message) return;
+    const toast = document.createElement('div');
+    toast.className = `toast${isError ? ' is-error' : ''}`;
+    toast.textContent = message;
+    toastRoot.appendChild(toast);
+    requestAnimationFrame(() => toast.classList.add('is-visible'));
+    window.setTimeout(() => {
+      toast.classList.remove('is-visible');
+      toast.addEventListener('transitionend', () => toast.remove(), { once: true });
+    }, 3200);
+  }
+
+  function messageFromUrl(url) {
+    const params = new URL(url).searchParams;
+    return params.has('error')
+      ? { text: params.get('error'), error: true }
+      : { text: params.get('notice'), error: false };
+  }
+
+  function replacementFor(form, documentFromResponse) {
+    const pluginCard = form.closest('.plugin-card');
+    if (pluginCard) {
+      const action = form.getAttribute('action');
+      const pluginId = action.match(/^\/plugins\/([^/]+)\//)?.[1];
+      const nextForm = pluginId && documentFromResponse.querySelector(
+        `.plugin-card form[action^="/plugins/${pluginId}/"]`
+      );
+      return nextForm ? [pluginCard, nextForm.closest('.plugin-card')] : null;
+    }
+    const requiredCard = form.closest('.required');
+    const nextRequiredCard = documentFromResponse.querySelector('.required');
+    return requiredCard && nextRequiredCard ? [requiredCard, nextRequiredCard] : null;
+  }
+
+  async function submitInPage(form) {
+    form.classList.add('is-submitting');
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST',
+        body: new FormData(form),
+        credentials: 'same-origin',
+      });
+      const html = await response.text();
+      const nextDocument = new DOMParser().parseFromString(html, 'text/html');
+      const replacement = replacementFor(form, nextDocument);
+      if (replacement) replacement[0].replaceWith(replacement[1]);
+      bindDashboardActions();
+      const message = messageFromUrl(response.url);
+      showToast(message.text || (response.ok ? '操作完成' : '操作失败'), message.error || !response.ok);
+    } catch (error) {
+      form.classList.remove('is-submitting');
+      showToast('网络异常，请稍后重试', true);
+    }
+  }
+
+  function bindDashboardActions() {
+    document.querySelectorAll('.change-credential:not([data-bound])').forEach((button) => {
+      button.dataset.bound = '1';
+      button.addEventListener('click', () => {
       const editor = button.closest('.credential-editor');
       editor.classList.remove('is-configured');
       const firstInput = editor.querySelector('.credential-fields input:not([type="hidden"])');
       if (firstInput) firstInput.focus();
+      });
     });
-  });
-  const pageError = document.getElementById('page-error');
-  if (pageError) window.alert(pageError.textContent.trim());
+
+    document.querySelectorAll('.credential-editor:not([data-bound])').forEach((form) => {
+      form.dataset.bound = '1';
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        submitInPage(form);
+      });
+    });
+
+    document.querySelectorAll('.account-disconnect-form:not([data-bound])').forEach((form) => {
+      form.dataset.bound = '1';
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        submitInPage(form);
+      });
+    });
+
+    document.querySelectorAll('.plugin-toggle-form:not([data-bound])').forEach((form) => {
+      form.dataset.bound = '1';
+      form.querySelector('input[type="checkbox"]').addEventListener('change', () => submitInPage(form));
+    });
+  }
+
+  bindDashboardActions();
+  showToast(toastRoot.dataset.error, true);
+  showToast(toastRoot.dataset.notice);
+  const cleanUrl = new URL(window.location.href);
+  ['notice', 'error', 'edit'].forEach((key) => cleanUrl.searchParams.delete(key));
+  window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
 </script>
 {% endblock %}

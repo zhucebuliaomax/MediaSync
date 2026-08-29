@@ -32,7 +32,7 @@ class NeoDBPlugin:
         plugin_api_version=PLUGIN_API_VERSION,
         plugin_id="neodb",
         name="NeoDB",
-        description="同步想看、在看、看过与整部作品评分，并保留已有标签和短评。",
+        description="可标记想看、在看、看过和评分（不支持单集评分）。",
         capabilities=frozenset({"wishlist", "progress", "complete", "rating"}),
         settings=(
             SettingField(

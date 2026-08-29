@@ -35,7 +35,8 @@ http://服务器地址:8080/webhooks/plex?secret=abc
 ```
 
 首次进入后台必须填写 TMDB API Read Access Token。它属于 SyncCore，负责元数据查询，不
-等于 TMDB 标注插件的用户登录。随后可在动态插件区域登录账号并启用所需模块。
+等于 TMDB 标注插件的用户登录。随后可在动态插件区域配置或登录账号，并用各模块右上角的
+开关决定 SyncCore 是否向它分发信息。验证和保存配置不会自动启用模块。
 
 NeoDB 插件中填写已有 OAuth 应用的 Client ID 与 Client Secret，保存后写入
 `plugins/neodb/app_credentials.json`，随后即可点击“登录 NeoDB”。两项都能在后台继续

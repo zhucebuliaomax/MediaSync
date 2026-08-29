@@ -128,8 +128,7 @@ class DoubanPlugin:
         plugin_id="douban",
         name="豆瓣",
         description=(
-            "通过 IMDb 编号精确匹配豆瓣条目，同步想看、在看、看过和评分；"
-            "不会使用标题搜索。"
+            "可标记想看、在看、看过和评分。"
         ),
         capabilities=frozenset({"wishlist", "progress", "complete", "rating"}),
         settings=(

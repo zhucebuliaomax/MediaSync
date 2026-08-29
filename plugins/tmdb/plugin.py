@@ -24,7 +24,7 @@ class TMDBPlugin:
         plugin_api_version=PLUGIN_API_VERSION,
         plugin_id="tmdb",
         name="TMDB",
-        description="将想看状态或整部电影/剧集的评分写入 TMDB 账号。",
+        description="可标记想看、在看、看过和评分（支持单集评分）。",
         capabilities=frozenset({"wishlist", "rating"}),
         credential_keys=("session_id", "account_id", "username"),
     )

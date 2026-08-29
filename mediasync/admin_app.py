@@ -20,6 +20,7 @@ from mediasync.synccore.plugin_loader import (
     context_for,
     discover,
     get_plugin,
+    is_enabled,
     setting_key,
 )
 from mediasync.synccore.tmdb import TMDBClient
@@ -130,6 +131,7 @@ async def plugin_view(plugin: Any) -> dict[str, Any]:
     )
     return {
         "manifest": plugin.manifest,
+        "enabled": is_enabled(plugin.manifest.plugin_id),
         "identity": identity,
         "auth_available": auth_available,
         "configured": any(context.get(key) for key in plugin.manifest.credential_keys),
@@ -245,8 +247,25 @@ async def save_plugin_settings(
             db.set_setting(setting_key(plugin_id, key), value)
         else:
             db.delete_setting(setting_key(plugin_id, key))
-    db.set_setting(setting_key(plugin_id, "enabled"), "1")
-    return redirect(f"/?notice={plugin.manifest.name}+配置已保存")
+    return redirect(f"/?notice={plugin.manifest.name}+配置已验证并保存")
+
+
+@app.post("/plugins/{plugin_id}/enabled")
+async def set_plugin_enabled(
+    request: Request,
+    plugin_id: str,
+    csrf: str = Form(...),
+    enabled: str | None = Form(None),
+):
+    require_auth(request)
+    check_csrf(request, csrf)
+    plugin = get_plugin(plugin_id)
+    if plugin is None:
+        raise HTTPException(status_code=404, detail="插件不存在")
+    active = enabled == "1"
+    db.set_setting(setting_key(plugin_id, "enabled"), "1" if active else "0")
+    state = "已启用" if active else "已断开"
+    return redirect(f"/?notice={plugin.manifest.name}+{state}")
 
 
 @app.post("/plugins/{plugin_id}/disconnect")
@@ -261,7 +280,7 @@ async def disconnect_plugin(
     for key in plugin.manifest.credential_keys:
         db.delete_setting(setting_key(plugin_id, key))
     db.set_setting(setting_key(plugin_id, "enabled"), "0")
-    return redirect(f"/?notice=已断开+{plugin.manifest.name}")
+    return redirect(f"/?notice=已断开+{plugin.manifest.name}+账号连接")
 
 
 @app.get("/oauth/plugins/{plugin_id}/start")
@@ -315,7 +334,6 @@ async def plugin_oauth_callback(request: Request, plugin_id: str):
         if key not in plugin.manifest.credential_keys:
             continue
         db.set_setting(setting_key(plugin_id, key), str(value))
-    db.set_setting(setting_key(plugin_id, "enabled"), "1")
     return redirect(f"/?notice={plugin.manifest.name}+登录成功")
 
 
