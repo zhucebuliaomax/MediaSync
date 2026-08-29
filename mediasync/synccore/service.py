@@ -38,6 +38,7 @@ def _standard_external_ids(
 
 
 def standardize(event: MediaEvent, media: ResolvedMedia) -> AnnotationRequest:
+    status = None if event.event_type == "media.rate" else media.desired_status
     return AnnotationRequest(
         schema_version="1.0",
         event_key=event.idempotency_key,
@@ -55,7 +56,7 @@ def standardize(event: MediaEvent, media: ResolvedMedia) -> AnnotationRequest:
             episode_number=media.episode_number,
             is_last_episode=media.is_last_episode,
         ),
-        status=media.desired_status,
+        status=status,
         rating=event.rating if event.event_type == "media.rate" else None,
     )
 
@@ -82,11 +83,7 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
         return True, message
 
     if event.event_type == "media.rate":
-        if event.media_type in ("episode", "season"):
-            message = "单集或单季评分按规则忽略"
-            db.finish_delivery(delivery_id, "ignored", message)
-            return True, message
-        if event.media_type not in ("movie", "show"):
+        if event.media_type not in ("movie", "show", "season", "episode"):
             message = f"忽略 {event.media_type} 评分"
             db.finish_delivery(delivery_id, "ignored", message)
             return True, message
@@ -137,6 +134,7 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
     policy = {
         "schema_version": request.schema_version,
         "resolved_type": request.media.media_type,
+        "source_media_type": request.media.source_media_type,
         "tmdb_id": request.media.tmdb_id,
         "imdb_id": imdb_id,
         "status": request.status,

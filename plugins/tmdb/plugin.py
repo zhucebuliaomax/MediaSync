@@ -135,11 +135,24 @@ class TMDBPlugin:
                 response.raise_for_status()
                 actions.append("想看状态已更新")
             if request.rating is not None:
-                path = (
-                    f"/3/movie/{request.media.tmdb_id}/rating"
-                    if request.media.media_type == "movie"
-                    else f"/3/tv/{request.media.tmdb_id}/rating"
-                )
+                source_type = request.media.source_media_type
+                if source_type == "season":
+                    return MarkerResult(
+                        "tmdb", True, "TMDB 不支持单季评分，已忽略"
+                    )
+                if source_type == "episode":
+                    season = request.media.season_number
+                    episode = request.media.episode_number
+                    if season is None or episode is None:
+                        raise RuntimeError("单集评分缺少季号或集号")
+                    path = (
+                        f"/3/tv/{request.media.tmdb_id}/season/{season}"
+                        f"/episode/{episode}/rating"
+                    )
+                elif request.media.media_type == "movie":
+                    path = f"/3/movie/{request.media.tmdb_id}/rating"
+                else:
+                    path = f"/3/tv/{request.media.tmdb_id}/rating"
                 method = "DELETE" if request.rating <= 0 else "POST"
                 kwargs = (
                     {} if request.rating <= 0 else {"json": {"value": request.rating}}

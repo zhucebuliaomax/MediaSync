@@ -16,6 +16,7 @@ class PlexPayloadError(ValueError):
 _GUID_PATTERNS = {
     "imdb": re.compile(r"(?:imdb://|imdb\.com/title/)(tt\d+)", re.I),
     "tmdb": re.compile(r"(?:tmdb://|themoviedb\.org/(?:movie|tv)/)(\d+)", re.I),
+    "tvdb": re.compile(r"tvdb://(\d+)", re.I),
 }
 
 
@@ -68,8 +69,13 @@ def parse(payload_text: str) -> MediaEvent:
 
     account = payload.get("Account") or {}
     user = str(account.get("title") or account.get("id") or "")
-    title = str(metadata.get("grandparentTitle") or metadata.get("title") or "未知媒体")
     media_type = str(metadata.get("type") or "unknown")
+    title = str(
+        metadata.get("grandparentTitle")
+        or metadata.get("parentTitle")
+        or metadata.get("title")
+        or "未知媒体"
+    )
     rating_value = metadata.get("userRating")
     rating = _number(rating_value, float)
     timestamp = str(payload.get("createdAt") or metadata.get("updatedAt") or "")
@@ -77,6 +83,14 @@ def parse(payload_text: str) -> MediaEvent:
         [event_type, user, str(metadata.get("ratingKey") or ""), timestamp, str(rating_value or "")]
     )
     event_key = "plex:" + hashlib.sha256(stable.encode()).hexdigest()
+
+    season_number = _number(
+        metadata.get("index") if media_type == "season" else metadata.get("parentIndex"),
+        int,
+    )
+    episode_number = (
+        _number(metadata.get("index"), int) if media_type == "episode" else None
+    )
 
     return MediaEvent(
         source="plex",
@@ -86,8 +100,8 @@ def parse(payload_text: str) -> MediaEvent:
         user=user,
         external_ids=external_ids,
         idempotency_key=event_key,
-        season_number=_number(metadata.get("parentIndex"), int),
-        episode_number=_number(metadata.get("index"), int),
+        season_number=season_number,
+        episode_number=episode_number,
         rating=float(rating) if rating is not None else None,
         occurred_at=datetime.now(timezone.utc),
         raw=payload,

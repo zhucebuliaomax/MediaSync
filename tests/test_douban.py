@@ -122,6 +122,66 @@ async def test_complete_does_not_downgrade_and_rating_preserves_other_fields():
 
 
 @pytest.mark.asyncio
+async def test_season_rating_resolves_and_marks_the_independent_douban_season():
+    plugin = DoubanPlugin()
+    seen = {}
+
+    async def resolve(cache_key: str, api_key: str, lookup: str) -> str:
+        seen["resolver"] = (cache_key, api_key, lookup)
+        return "35468745"
+
+    async def interest_form(client, subject_id):
+        assert subject_id == "35468745"
+        parser = InterestFormParser()
+        parser.feed('<input name="rating" value="">')
+        return None, parser
+
+    async def post_interest(client, subject_id, payload):
+        seen["payload"] = payload
+
+    plugin._resolve_subject_id = resolve
+    plugin._interest_form = interest_form
+    plugin._post_interest = post_interest
+    request = AnnotationRequest(
+        schema_version="1.0",
+        event_key="season-rating",
+        source="plex",
+        source_event="media.rate",
+        user="u",
+        occurred_at=datetime.now(timezone.utc),
+        media=StandardMedia(
+            "show",
+            125988,
+            "Silo",
+            external_ids=(
+                ExternalId("imdb", ""),
+                ExternalId("tmdb", "125988"),
+                ExternalId("tvdb", "1928276"),
+            ),
+            source_media_type="season",
+            season_number=1,
+        ),
+        status=None,
+        rating=8,
+    )
+
+    result = await plugin.mark(
+        request,
+        PluginContext("douban", {"cookie": COOKIE, "api_key": API_KEY}, {}),
+    )
+
+    assert result.success
+    assert result.item_uuid == "35468745"
+    assert seen["resolver"] == (
+        "tmdb:125988:season:1",
+        API_KEY,
+        "Silo Season 1",
+    )
+    assert seen["payload"]["interest"] == "collect"
+    assert seen["payload"]["rating"] == "4"
+
+
+@pytest.mark.asyncio
 async def test_resolver_uses_bare_flags_and_never_contains_cookie(tmp_path, monkeypatch):
     seen_cookie = "not-called"
     seen_query = b""

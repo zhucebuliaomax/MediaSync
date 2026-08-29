@@ -6,7 +6,8 @@ MediaSync 的 SyncCore 接收 Plex webhook，通过必需的 TMDB 元数据 API 
 - 电影收到 `media.scrobble`：标记为 `complete`（看过）。
 - 剧集收到 `media.scrobble`：查询 TMDB；非最后一集为 `progress`（在看），最后一集为
   `complete`（看过）。
-- 整部电影或整部剧收到 `media.rate`：同步评分；单集、单季评分直接忽略。
+- 电影、整部剧、单季或单集收到 `media.rate`：以 `status=null` 按原始评分层级分发，
+  由模块决定是否以及如何处理。
 - `media.play`、暂停等事件只写日志，不修改 NeoDB。
 - NeoDB 状态只能按“未标记 → 想看 → 在看 → 看过”升级，绝不降级；新评分可覆盖旧评分。
 

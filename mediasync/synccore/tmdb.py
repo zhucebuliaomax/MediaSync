@@ -37,8 +37,11 @@ class TMDBClient:
         return response.json()
 
     async def _find_imdb(self, imdb_id: str) -> dict[str, Any]:
+        return await self._find_external(imdb_id, "imdb_id")
+
+    async def _find_external(self, external_id: str, source: str) -> dict[str, Any]:
         response = await self.request(
-            "GET", f"/3/find/{imdb_id}", params={"external_source": "imdb_id"}
+            "GET", f"/3/find/{external_id}", params={"external_source": source}
         )
         response.raise_for_status()
         return response.json()
@@ -64,6 +67,7 @@ class TMDBClient:
     async def resolve(self, event: MediaEvent) -> ResolvedMedia:
         imdb_ids = [item.value for item in event.external_ids if item.provider == "imdb"]
         tmdb_ids = [int(item.value) for item in event.external_ids if item.provider == "tmdb"]
+        tvdb_ids = [item.value for item in event.external_ids if item.provider == "tvdb"]
 
         if event.media_type == "movie":
             tmdb_id = tmdb_ids[0] if tmdb_ids else 0
@@ -91,6 +95,28 @@ class TMDBClient:
                 raise RuntimeError("TMDB 无法识别剧目编号")
             return ResolvedMedia("show", tmdb_id, title, "complete")
 
+        if event.media_type == "season":
+            tmdb_id = 0
+            season = event.season_number
+            for tvdb_id in tvdb_ids:
+                found = await self._find_external(tvdb_id, "tvdb_id")
+                results = found.get("tv_season_results") or []
+                if results:
+                    item = results[0]
+                    tmdb_id = int(item["show_id"])
+                    season = int(item.get("season_number") or season or 0)
+                    break
+            if not tmdb_id or season is None:
+                raise RuntimeError("TMDB 无法确定剧目 ID 或季号")
+            details = await self._tv_details(tmdb_id)
+            return ResolvedMedia(
+                "show",
+                tmdb_id,
+                str(details.get("name") or event.title),
+                None,
+                season,
+            )
+
         if event.media_type != "episode":
             raise RuntimeError(f"暂不支持媒体类型 {event.media_type}")
 
@@ -112,6 +138,17 @@ class TMDBClient:
             if shows:
                 tmdb_id = int(shows[0]["id"])
                 break
+
+        if not tmdb_id:
+            for tvdb_id in tvdb_ids:
+                found = await self._find_external(tvdb_id, "tvdb_id")
+                results = found.get("tv_episode_results") or []
+                if results:
+                    item = results[0]
+                    tmdb_id = int(item["show_id"])
+                    season = int(item.get("season_number") or season or 0)
+                    episode = int(item.get("episode_number") or episode or 0)
+                    break
 
         if not tmdb_id:
             for candidate in tmdb_ids:

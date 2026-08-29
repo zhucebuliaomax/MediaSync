@@ -2,7 +2,6 @@ import json
 
 import pytest
 
-from mediasync.inbound.plex import parse
 from mediasync.models import ExternalId, MediaEvent, ResolvedMedia
 from mediasync.synccore import service
 
@@ -97,8 +96,20 @@ async def test_process_policy_contains_empty_imdb_id(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_episode_rating_is_ignored_before_tmdb(monkeypatch):
+@pytest.mark.parametrize(
+    ("source_type", "season", "episode"),
+    [
+        ("movie", None, None),
+        ("show", None, None),
+        ("season", 1, None),
+        ("episode", 1, 1),
+    ],
+)
+async def test_all_show_rating_scopes_are_output_to_plugins(
+    monkeypatch, source_type, season, episode
+):
     finished = {}
+    marked = []
     monkeypatch.setattr(service.db, "begin_delivery", lambda _: (1, True))
     monkeypatch.setattr(
         service.db,
@@ -107,27 +118,60 @@ async def test_episode_rating_is_ignored_before_tmdb(monkeypatch):
             {"id": delivery_id, "status": status, "result": result}
         ),
     )
-    monkeypatch.setattr(
-        service.db,
-        "get_setting",
-        lambda _: (_ for _ in ()).throw(AssertionError("不应读取 TMDB 配置")),
-    )
-    event = parse(
-        json.dumps(
-            {
-                "event": "media.rate",
-                "Metadata": {
-                    "type": "episode",
-                    "ratingKey": "1",
-                    "userRating": 10,
-                    "Guid": [{"id": "tmdb://100"}],
-                },
-            }
-        )
+    monkeypatch.setattr(service.db, "get_setting", lambda _: "api-token")
+    event = MediaEvent(
+        source="plex",
+        event_type="media.rate",
+        media_type=source_type,
+        title="Silo",
+        user="u",
+        external_ids=(ExternalId("tmdb", "100"),),
+        idempotency_key=f"key-{source_type}",
+        season_number=season,
+        episode_number=episode,
+        rating=8,
     )
 
-    ok, message = await service.process(event, "{}")
+    class FakeTMDBClient:
+        def __init__(self, api_token):
+            assert api_token == "api-token"
+
+        async def resolve(self, received_event):
+            assert received_event is event
+            return ResolvedMedia(
+                "movie" if source_type == "movie" else "show",
+                100,
+                "Silo",
+                "complete",
+                season,
+                episode,
+                False,
+            )
+
+    class Plugin:
+        class manifest:
+            plugin_id = "capture"
+            capabilities = frozenset({"rating"})
+
+        async def mark(self, request, context):
+            marked.append(request)
+            return service.MarkerResult("capture", True, "ok")
+
+    monkeypatch.setattr(service, "TMDBClient", FakeTMDBClient)
+    monkeypatch.setattr(service, "discover", lambda: ([Plugin()], []))
+    monkeypatch.setattr(service, "is_enabled", lambda _: True)
+    monkeypatch.setattr(service, "context_for", lambda _: None)
+
+    ok, _ = await service.process(event, "{}")
 
     assert ok
-    assert "单集" in message
-    assert finished["status"] == "ignored"
+    assert finished["status"] == "success"
+    assert len(marked) == 1
+    request = marked[0]
+    assert request.rating == 8
+    assert request.media.source_media_type == source_type
+    assert request.media.season_number == season
+    assert request.media.episode_number == episode
+    assert request.status is None
+    policy = json.loads(finished["result"])["policy"]
+    assert policy["source_media_type"] == source_type

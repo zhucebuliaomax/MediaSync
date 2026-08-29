@@ -3,7 +3,13 @@ import pytest
 
 from datetime import datetime, timezone
 
-from mediasync.models import AnnotationRequest, ExternalId, MediaEvent, StandardMedia
+from mediasync.models import (
+    AnnotationRequest,
+    ExternalId,
+    MediaEvent,
+    ResolvedMedia,
+    StandardMedia,
+)
 from mediasync.synccore.tmdb import TMDBClient
 from mediasync.synccore.plugin_api import PluginContext
 from plugins.tmdb.plugin import TMDBPlugin
@@ -51,6 +57,45 @@ async def test_tmdb_resolves_episode_status_and_ignores_specials(episode, status
 
 
 @pytest.mark.asyncio
+async def test_tmdb_resolves_season_to_parent_show_with_tvdb_id():
+    event = MediaEvent(
+        source="plex",
+        event_type="media.rate",
+        media_type="season",
+        title="Silo",
+        user="u",
+        external_ids=(
+            ExternalId("tmdb", "196076"),
+            ExternalId("tvdb", "1928276"),
+        ),
+        idempotency_key="season-key",
+        season_number=1,
+        rating=8,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/3/find/1928276":
+            assert request.url.params["external_source"] == "tvdb_id"
+            return httpx.Response(
+                200,
+                json={
+                    "tv_season_results": [
+                        {"id": 196076, "show_id": 125988, "season_number": 1}
+                    ]
+                },
+            )
+        assert request.url.path == "/3/tv/125988"
+        return httpx.Response(200, json={"id": 125988, "name": "Silo"})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://api.themoviedb.org"
+    ) as client:
+        resolved = await TMDBClient("api-token", client).resolve(event)
+
+    assert resolved == ResolvedMedia("show", 125988, "Silo", None, 1)
+
+
+@pytest.mark.asyncio
 async def test_tmdb_rates_whole_show():
     seen = None
 
@@ -70,7 +115,7 @@ async def test_tmdb_rates_whole_show():
         user="u",
         occurred_at=datetime.now(timezone.utc),
         media=StandardMedia("show", 100, "Show"),
-        status="complete",
+        status=None,
         rating=8,
     )
     result = await plugin.mark(
@@ -81,3 +126,77 @@ async def test_tmdb_rates_whole_show():
     assert result.success
     assert seen[1] == "/3/tv/100/rating"
     assert seen[2]["params"]["session_id"] == "session"
+
+
+@pytest.mark.asyncio
+async def test_tmdb_rates_episode_at_episode_scope():
+    seen = None
+    plugin = TMDBPlugin()
+
+    async def request(context, method, path, **kwargs):
+        nonlocal seen
+        seen = (method, path, kwargs)
+        return httpx.Response(201, request=httpx.Request(method, f"https://tmdb.test{path}"))
+
+    plugin._request = request
+    annotation = AnnotationRequest(
+        schema_version="1.0",
+        event_key="episode-rating",
+        source="plex",
+        source_event="media.rate",
+        user="u",
+        occurred_at=datetime.now(timezone.utc),
+        media=StandardMedia(
+            "show",
+            125988,
+            "Silo",
+            source_media_type="episode",
+            season_number=1,
+            episode_number=1,
+        ),
+        status=None,
+        rating=10,
+    )
+
+    result = await plugin.mark(
+        annotation,
+        PluginContext("tmdb", {"session_id": "session"}, {"tmdb_api_token": "api"}),
+    )
+
+    assert result.success
+    assert seen[1] == "/3/tv/125988/season/1/episode/1/rating"
+
+
+@pytest.mark.asyncio
+async def test_tmdb_ignores_season_rating():
+    plugin = TMDBPlugin()
+
+    async def unexpected_request(*args, **kwargs):
+        raise AssertionError("单季评分不应请求 TMDB")
+
+    plugin._request = unexpected_request
+    annotation = AnnotationRequest(
+        schema_version="1.0",
+        event_key="season-rating",
+        source="plex",
+        source_event="media.rate",
+        user="u",
+        occurred_at=datetime.now(timezone.utc),
+        media=StandardMedia(
+            "show",
+            125988,
+            "Silo",
+            source_media_type="season",
+            season_number=1,
+        ),
+        status=None,
+        rating=8,
+    )
+
+    result = await plugin.mark(
+        annotation,
+        PluginContext("tmdb", {"session_id": "session"}, {"tmdb_api_token": "api"}),
+    )
+
+    assert result.success
+    assert "不支持单季评分" in result.message

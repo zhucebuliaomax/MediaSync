@@ -214,12 +214,14 @@ class DoubanPlugin:
         os.chmod(temporary, 0o600)
         temporary.replace(self.cache_path)
 
-    async def _resolve_subject_id(self, imdb: str, api_key: str) -> str:
+    async def _resolve_subject_id(
+        self, cache_key: str, api_key: str, lookup: str | None = None
+    ) -> str:
         # Keep the whole quota check/request/cache update serialized. This avoids
         # duplicate resolver calls when multiple webhooks for one title arrive.
         async with self._resolver_lock:
             cache = self._load_cache()
-            cached = str(cache["subjects"].get(imdb) or "")
+            cached = str(cache["subjects"].get(cache_key) or "")
             if cached:
                 return cached
 
@@ -243,7 +245,7 @@ class DoubanPlugin:
             # The provider expects two bare query flags: &format&douban. This
             # client intentionally has no Douban cookies, so account credentials
             # can never be exposed to the third-party resolver.
-            query = urlencode({"url": imdb, "key": api_key})
+            query = urlencode({"url": lookup or cache_key, "key": api_key})
             resolver_url = f"{DOUBANINFO_URL}?{query}&format&douban"
             async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
                 response = await client.get(
@@ -254,7 +256,7 @@ class DoubanPlugin:
             subject_id = extract_subject_id(response.text)
             if not subject_id:
                 raise RuntimeError("IMDb 转换服务未返回豆瓣条目链接")
-            cache["subjects"][imdb] = subject_id
+            cache["subjects"][cache_key] = subject_id
             self._save_cache(cache)
             return subject_id
 
@@ -345,31 +347,48 @@ class DoubanPlugin:
             return MarkerResult("douban", False, "不兼容的 AnnotationRequest 版本")
 
         external_imdb_id = imdb_id(request)
-        if not external_imdb_id:
-            return MarkerResult(
-                "douban",
-                True,
-                "该 webhook 未触发豆瓣操作：SyncCore 未提供 IMDb 编号",
-            )
-        if not IMDB_RE.fullmatch(external_imdb_id):
-            return MarkerResult("douban", False, "SyncCore 提供的 IMDb 编号格式无效")
+        source_type = request.media.source_media_type
+        season = request.media.season_number
+        if source_type == "season":
+            if season is None:
+                return MarkerResult("douban", False, "单季评分缺少季号")
+            resolver_key = f"tmdb:{request.media.tmdb_id}:season:{season}"
+            resolver_lookup = f"{request.media.title} Season {season}"
+            matched_id = resolver_key
+        else:
+            if not external_imdb_id:
+                return MarkerResult(
+                    "douban",
+                    True,
+                    "该 webhook 未触发豆瓣操作：SyncCore 未提供 IMDb 编号",
+                )
+            if not IMDB_RE.fullmatch(external_imdb_id):
+                return MarkerResult(
+                    "douban", False, "SyncCore 提供的 IMDb 编号格式无效"
+                )
+            resolver_key = external_imdb_id.lower()
+            resolver_lookup = None
+            matched_id = f"imdb:{resolver_key}"
 
         try:
             cookies = parse_cookie(context.get("cookie"))
             api_key = context.get("api_key").strip()
             if not api_key:
                 raise RuntimeError("尚未配置 DoubanInfo API Key")
-            subject_id = await self._resolve_subject_id(
-                external_imdb_id.lower(), api_key
-            )
+            if resolver_lookup is None:
+                subject_id = await self._resolve_subject_id(resolver_key, api_key)
+            else:
+                subject_id = await self._resolve_subject_id(
+                    resolver_key, api_key, resolver_lookup
+                )
             desired_interest = STATUS_TO_INTEREST.get(request.status)
 
             async with self._douban_client(cookies) as client:
                 current_interest, parser = await self._interest_form(client, subject_id)
                 target_interest = merge_interest(current_interest, desired_interest)
                 if target_interest is None:
-                    # A rating implies the item has been watched. SyncCore currently
-                    # sends complete with ratings, but keep this safe for future input.
+                    # SyncCore keeps rating and status independent. Douban requires an
+                    # interest state for ratings, so this module treats one as watched.
                     target_interest = "collect"
 
                 current_rating = parser.values.get("rating", "")
@@ -385,7 +404,7 @@ class DoubanPlugin:
                     return MarkerResult(
                         "douban",
                         True,
-                        f"状态和评分无需更新（imdb:{external_imdb_id.lower()}）",
+                        f"状态和评分无需更新（{matched_id}）",
                         subject_id,
                     )
 
@@ -404,7 +423,7 @@ class DoubanPlugin:
             return MarkerResult(
                 "douban",
                 True,
-                f"已更新{'，'.join(actions)}（imdb:{external_imdb_id.lower()}）",
+                f"已更新{'，'.join(actions)}（{matched_id}）",
                 subject_id,
             )
         except Exception as exc:

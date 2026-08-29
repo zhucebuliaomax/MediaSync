@@ -71,7 +71,7 @@ plugin.py。例如：
     原始事件来源、来源事件名、来源用户及带时区的发生时间。插件不应依赖 Plex raw POST。
 
   media.media_type
-    标准作品类型，只会是“movie”或“show”。episode 会归一为所属 show。
+    标准作品类型，只会是“movie”或“show”。season 和 episode 会归一为所属 show。
 
   media.tmdb_id
     标准作品 TMDB 数字 ID。show 的 ID 是整部剧的 ID，不是单集 ID。
@@ -88,7 +88,8 @@ plugin.py。例如：
     来源媒体类型，当前可能为 movie、show、season、episode。
 
   media.season_number / episode_number / is_last_episode
-    仅剧集播放事件通常有值。is_last_episode 由 TMDB 正片季度（忽略第 0 季）判断。
+    单季与单集事件会携带适用的层级编号。is_last_episode 由 TMDB 正片季度（忽略第 0 季）
+    判断。
 
   status
     null 或以下标准状态之一：
@@ -102,8 +103,10 @@ plugin.py。例如：
     为新评分。插件若使用不同量表，负责自行换算和取整。
 
 当前 Plex 策略：电影 scrobble => complete；普通剧集 scrobble => progress；TMDB 判断为
-最后一集 => complete；整部电影/剧的 rate => status=complete 且携带 rating。单集和单季
-rate 在分发前忽略。
+最后一集 => complete；所有 rate => status=null 且携带 rating。评分与观看状态完全独立，
+评分层级通过 source_media_type 与季/集编号保留，由各插件按服务能力决定如何处理。
+例如豆瓣将单季评分匹配到对应的独立季度条目并标记为看过，TMDB 则忽略其不支持的单季
+评分。
 
 4. Capability 与分发
 
