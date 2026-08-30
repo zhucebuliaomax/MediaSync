@@ -248,3 +248,20 @@ async def test_settings_validation_checks_api_then_cookie_without_caching(tmp_pa
     assert "doubaninfo.com" in requests[0]
     assert "movie.douban.com" in requests[1]
     assert not plugin.cache_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_identity_reuses_the_full_settings_connection_check():
+    plugin = DoubanPlugin()
+    seen = []
+
+    async def validate(values, context):
+        seen.append(values)
+
+    plugin.validate_settings = validate
+    values = {"cookie": COOKIE, "api_key": API_KEY}
+
+    identity = await plugin.identity(PluginContext("douban", values, {}))
+
+    assert seen == [values]
+    assert identity == {"display_name": "豆瓣 Cookie 与豆影 API 连接正常"}

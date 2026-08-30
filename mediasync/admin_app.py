@@ -7,7 +7,6 @@ import inspect
 import json
 import logging
 import secrets
-import time
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import urlencode
@@ -73,9 +72,8 @@ PLUGIN_STATUS_LABELS = {
     None: "未生效",
 }
 
-IDENTITY_CACHE_SECONDS = 60.0
 IDENTITY_TIMEOUT_SECONDS = 4.0
-_identity_cache: dict[str, tuple[str, float, Any]] = {}
+_identity_cache: dict[str, tuple[str, Any]] = {}
 
 
 def _pretty_content(value: Any) -> str:
@@ -236,9 +234,15 @@ def _identity_signature(plugin: Any, context: Any) -> str:
 def _cached_identity(plugin: Any, context: Any) -> Any:
     cached = _identity_cache.get(plugin.manifest.plugin_id)
     signature = _identity_signature(plugin, context)
-    if cached and cached[0] == signature and cached[1] > time.monotonic():
-        return cached[2]
+    if cached and cached[0] == signature:
+        return cached[1]
     return None
+
+
+def _remember_identity(plugin: Any, context: Any, identity: Any) -> None:
+    _identity_cache[plugin.manifest.plugin_id] = (
+        _identity_signature(plugin, context), identity
+    )
 
 
 async def _check_plugin_identity(plugin: Any, context: Any) -> Any:
@@ -253,11 +257,7 @@ async def _check_plugin_identity(plugin: Any, context: Any) -> Any:
         identity = {"username": "账号检查超时，可稍后重试", "invalid": True}
     except Exception as exc:
         identity = {"username": f"插件检查失败：{exc}", "invalid": True}
-    _identity_cache[plugin.manifest.plugin_id] = (
-        _identity_signature(plugin, context),
-        time.monotonic() + IDENTITY_CACHE_SECONDS,
-        identity,
-    )
+    _remember_identity(plugin, context, identity)
     return identity
 
 
@@ -423,6 +423,7 @@ async def save_plugin_settings(
     if plugin is None:
         raise HTTPException(status_code=404, detail="插件不存在")
     current = context_for(plugin)
+    connection_validated = False
     form = await request.form()
     updates: dict[str, str] = {}
     for field in plugin.manifest.settings:
@@ -436,6 +437,7 @@ async def save_plugin_settings(
         validator = getattr(plugin, "validate_settings", None)
         if callable(validator):
             await validator(updates, context_for(plugin, updates))
+            connection_validated = True
         configurator = getattr(plugin, "configure_settings", None)
         if callable(configurator):
             await configurator(updates, context_for(plugin, updates))
@@ -451,7 +453,15 @@ async def save_plugin_settings(
             db.set_setting(setting_key(plugin_id, key), value)
         else:
             db.delete_setting(setting_key(plugin_id, key))
-    _identity_cache.pop(plugin_id, None)
+    saved_context = context_for(plugin)
+    if connection_validated and callable(getattr(plugin, "identity", None)):
+        _remember_identity(
+            plugin,
+            saved_context,
+            {"display_name": f"{plugin.manifest.name} 连接正常"},
+        )
+    else:
+        _identity_cache.pop(plugin_id, None)
     return redirect(f"/?notice={plugin.manifest.name}+配置已验证并保存")
 
 
@@ -579,8 +589,12 @@ async def plugin_oauth_callback(request: Request, plugin_id: str):
         if key not in plugin.manifest.credential_keys:
             continue
         db.set_setting(setting_key(plugin_id, key), str(value))
-    _identity_cache.pop(plugin_id, None)
-    return redirect(f"/?notice={plugin.manifest.name}+登录成功")
+    identity = await _check_plugin_identity(plugin, context_for(plugin))
+    invalid = isinstance(identity, dict) and bool(identity.get("invalid"))
+    notice = f"{plugin.manifest.name} 登录成功"
+    if invalid:
+        notice += "，但连接检查失败"
+    return redirect(f"/?{urlencode({'notice': notice})}")
 
 
 def oauth_callback_url(request: Request, plugin_id: str) -> str:

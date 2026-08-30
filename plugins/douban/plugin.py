@@ -190,6 +190,19 @@ class DoubanPlugin:
         except Exception as exc:
             raise RuntimeError(f"豆瓣 Cookie 出错：{exc}") from exc
 
+    async def identity(self, context: PluginContext) -> dict[str, Any] | None:
+        cookie = context.get("cookie").strip()
+        api_key = context.get("api_key").strip()
+        if not cookie or not api_key:
+            return None
+        try:
+            await self.validate_settings(
+                {"cookie": cookie, "api_key": api_key}, context
+            )
+            return {"display_name": "豆瓣 Cookie 与豆影 API 连接正常"}
+        except Exception as exc:
+            return {"username": str(exc), "invalid": True}
+
     def _load_cache(self) -> dict[str, Any]:
         if not self.cache_path.is_file():
             return {"subjects": {}, "requests": []}

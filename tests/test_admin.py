@@ -94,6 +94,9 @@ def test_dashboard_discovers_builtin_plugins(tmp_path, monkeypatch):
     monkeypatch.setattr(
         admin_app, "settings", SimpleNamespace(admin_password="dev", log_limit=10)
     )
+    db.init_db()
+    db.set_setting(plugin_loader.setting_key("douban", "cookie"), "cookie")
+    db.set_setting(plugin_loader.setting_key("douban", "api_key"), "api-key")
 
     with TestClient(admin_app.app) as client:
         login = client.get("/login")
@@ -113,6 +116,13 @@ def test_dashboard_discovers_builtin_plugins(tmp_path, monkeypatch):
     assert 'name="account_id"' in response.text
     assert "更换用户" in response.text
     assert 'action="/plugins/neodb/enabled"' in response.text
+    assert 'action="/plugins/douban/check"' in response.text
+    assert response.text.index('action="/plugins/douban/enabled"') < response.text.index(
+        'action="/plugins/douban/check"'
+    )
+    assert re.search(
+        r'class="plugin-card is-disabled".*?豆瓣 插件', response.text, re.DOTALL
+    )
     assert "断开" in response.text
     assert 'id="toast-root"' in response.text
     assert 'id="page-error"' not in response.text

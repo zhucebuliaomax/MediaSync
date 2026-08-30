@@ -7,6 +7,12 @@
 
 .plugin-heading h2 { margin-bottom: 8px; }
 .plugin-toggle-form { flex: none; }
+.plugin-controls { display: flex; align-items: center; gap: 12px; flex: none; }
+.plugin-check-form { margin: 0; }
+.connection-check-button { padding: 6px 10px; font-size: .78rem; }
+.plugin-card.is-disabled { color: #8b949e; }
+.plugin-card.is-disabled > :not(.plugin-heading) { filter: grayscale(1); opacity: .55; }
+.plugin-card.is-disabled .plugin-heading h2 { color: #8b949e; opacity: .55; }
 
 .switch {
   display: flex;
@@ -82,6 +88,9 @@
 
 @media (max-width: 750px) {
   .toast-root { top: 16px; right: 16px; }
+  .plugin-heading { gap: 10px; }
+  .plugin-controls { gap: 8px; }
+  .connection-check-button { padding: 6px 8px; }
 }
 
 .dot.success { background: #3fb950; }

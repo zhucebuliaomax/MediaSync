@@ -60,17 +60,25 @@
 
   <div class="connections">
   {% for item in plugins %}
-    <section class="plugin-card">
+    <section class="plugin-card{% if not item.enabled %} is-disabled{% endif %}">
       <div class="plugin-heading">
         <h2>{{ item.manifest.name }} 插件</h2>
-        <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/enabled" class="plugin-toggle-form">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <label class="switch" title="控制 SyncCore 是否向 {{ item.manifest.name }} 分发信息">
-            <input type="checkbox" name="enabled" value="1" {% if item.enabled %}checked{% endif %} aria-label="启用 {{ item.manifest.name }}">
-            <span class="switch-track" aria-hidden="true"></span>
-            <span class="switch-state">{% if item.enabled %}启用{% else %}断开{% endif %}</span>
-          </label>
-        </form>
+        <div class="plugin-controls">
+          <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/enabled" class="plugin-toggle-form">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <label class="switch" title="控制 SyncCore 是否向 {{ item.manifest.name }} 分发信息">
+              <input type="checkbox" name="enabled" value="1" {% if item.enabled %}checked{% endif %} aria-label="启用 {{ item.manifest.name }}">
+              <span class="switch-track" aria-hidden="true"></span>
+              <span class="switch-state">{% if item.enabled %}启用{% else %}断开{% endif %}</span>
+            </label>
+          </form>
+          {% if item.identity_check_available and item.configured %}
+            <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/check" class="plugin-check-form">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button type="submit" class="ghost connection-check-button">检查连接</button>
+            </form>
+          {% endif %}
+        </div>
       </div>
       <p class="muted">{{ item.manifest.description }}</p>
 
@@ -83,13 +91,6 @@
         <span class="dot"></span><span class="connection-label">尚未连接账号</span>
       {% endif %}
       </p>
-
-      {% if item.identity_check_available and item.configured %}
-        <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/check" class="plugin-check-form">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button type="submit" class="ghost">检查连接</button>
-        </form>
-      {% endif %}
 
       {% if item.configured %}
         <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/disconnect" class="account-disconnect-form">
@@ -221,6 +222,7 @@
       if (!response.ok) throw new Error(result.detail || result.message || '操作失败');
       checkbox.checked = result.enabled;
       state.textContent = result.enabled ? '启用' : '断开';
+      form.closest('.plugin-card').classList.toggle('is-disabled', !result.enabled);
       showToast(result.message);
     } catch (error) {
       checkbox.checked = !checkbox.checked;
