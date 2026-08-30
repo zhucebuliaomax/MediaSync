@@ -32,6 +32,7 @@ class PluginProblem:
 
 
 _cache: dict[Path, LoadedPlugin] = {}
+_registry: tuple[list[Any], list[PluginProblem]] | None = None
 
 
 def _fingerprint(directory: Path) -> str:
@@ -77,10 +78,15 @@ def _load(path: Path, fingerprint: str) -> LoadedPlugin:
         raise
 
 
-def discover() -> tuple[list[Any], list[PluginProblem]]:
+def initialize_plugins() -> tuple[list[Any], list[PluginProblem]]:
+    """Load the plugin registry once for the lifetime of this process."""
+    global _registry
+    if _registry is not None:
+        return _registry
     directory = Path(settings.plugin_dir)
     if not directory.exists():
-        return [], [PluginProblem(str(directory), "插件目录不存在")]
+        _registry = ([], [PluginProblem(str(directory), "插件目录不存在")])
+        return _registry
 
     found: list[Any] = []
     problems: list[PluginProblem] = []
@@ -119,7 +125,22 @@ def discover() -> tuple[list[Any], list[PluginProblem]]:
         previous = _cache.pop(stale, None)
         if previous:
             sys.modules.pop(previous.module_name, None)
-    return found, problems
+    _registry = (found, problems)
+    return _registry
+
+
+def discover() -> tuple[list[Any], list[PluginProblem]]:
+    """Return the startup registry without rescanning plugin files."""
+    return initialize_plugins()
+
+
+def reset_plugin_registry() -> None:
+    """Reset process state for tests; production reloads plugins by restarting."""
+    global _registry
+    for loaded in _cache.values():
+        sys.modules.pop(loaded.module_name, None)
+    _cache.clear()
+    _registry = None
 
 
 def setting_key(plugin_id: str, key: str) -> str:
@@ -132,13 +153,18 @@ def is_enabled(plugin_id: str) -> bool:
 
 def context_for(plugin: Any, overrides: dict[str, str] | None = None) -> PluginContext:
     plugin_id = plugin.manifest.plugin_id
+    plugin_keys = {
+        setting_key(plugin_id, field.key) for field in plugin.manifest.settings
+    }
+    plugin_keys.update(setting_key(plugin_id, key) for key in plugin.manifest.credential_keys)
+    stored = db.get_settings([*plugin_keys, *CORE_SETTING_KEYS])
     values = {}
     for field in plugin.manifest.settings:
-        values[field.key] = db.get_setting(setting_key(plugin_id, field.key)) or ""
+        values[field.key] = stored.get(setting_key(plugin_id, field.key), "")
     for key in plugin.manifest.credential_keys:
-        value = values.get(key) or db.get_setting(setting_key(plugin_id, key)) or ""
+        value = values.get(key) or stored.get(setting_key(plugin_id, key), "")
         values[key] = value
-    core_values = {key: db.get_setting(key) or "" for key in CORE_SETTING_KEYS}
+    core_values = {key: stored.get(key, "") for key in CORE_SETTING_KEYS}
     core_values["admin_public_url"] = getattr(settings, "admin_public_url", "")
     context = PluginContext(plugin_id, values, core_values)
     value_provider = getattr(plugin, "settings_values", None)

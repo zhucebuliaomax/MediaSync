@@ -4,8 +4,13 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 
+from mediasync.inbound.adapter_api import (
+    InboundAdapterManifest,
+    InboundResult,
+    InboundSettingField,
+)
 from mediasync.models import ExternalId, MediaEvent
 
 
@@ -17,6 +22,11 @@ _GUID_PATTERNS = {
     "imdb": re.compile(r"(?:imdb://|imdb\.com/title/)(tt\d+)", re.I),
     "tmdb": re.compile(r"(?:tmdb://|themoviedb\.org/(?:movie|tv)/)(\d+)", re.I),
     "tvdb": re.compile(r"tvdb://(\d+)", re.I),
+}
+
+_EVENT_TYPES = {
+    "media.scrobble": "playback.completed",
+    "media.rate": "rating.changed",
 }
 
 
@@ -74,16 +84,23 @@ def display_title(metadata: dict[str, Any], media_type: str, fallback: str) -> s
     return "".join(parts) or fallback
 
 
-def parse(payload_text: str) -> MediaEvent:
+def _load_payload(payload_text: str) -> dict[str, Any]:
     try:
         payload = json.loads(payload_text)
     except (TypeError, json.JSONDecodeError) as exc:
         raise PlexPayloadError("payload 不是有效 JSON") from exc
+    if not isinstance(payload, dict):
+        raise PlexPayloadError("payload 顶层必须是 JSON 对象")
+    return payload
 
-    event_type = str(payload.get("event") or "")
+
+def _parse_payload(payload: dict[str, Any]) -> MediaEvent:
+
+    source_event = str(payload.get("event") or "")
     metadata = payload.get("Metadata") or {}
-    if not event_type or not isinstance(metadata, dict):
+    if not source_event or not isinstance(metadata, dict):
         raise PlexPayloadError("缺少 event 或 Metadata")
+    event_type = _EVENT_TYPES.get(source_event, "unsupported")
 
     external_ids = extract_external_ids(metadata)
 
@@ -100,7 +117,7 @@ def parse(payload_text: str) -> MediaEvent:
     rating = _number(rating_value, float)
     timestamp = str(payload.get("createdAt") or metadata.get("updatedAt") or "")
     stable = "|".join(
-        [event_type, user, str(metadata.get("ratingKey") or ""), timestamp, str(rating_value or "")]
+        [source_event, user, str(metadata.get("ratingKey") or ""), timestamp, str(rating_value or "")]
     )
     event_key = "plex:" + hashlib.sha256(stable.encode()).hexdigest()
 
@@ -127,3 +144,41 @@ def parse(payload_text: str) -> MediaEvent:
         raw=payload,
         display_title=display_title(metadata, media_type, title),
     )
+
+
+def parse(payload_text: str) -> MediaEvent:
+    return _parse_payload(_load_payload(payload_text))
+
+
+class PlexAdapter:
+    manifest = InboundAdapterManifest(
+        adapter_id="plex",
+        name="Plex",
+        description="接收 Plex webhook，并只允许指定 Account ID 的事件进入 SyncCore。",
+        settings=(
+            InboundSettingField(
+                key="account_id",
+                label="用户 ID",
+                required=True,
+                placeholder="Account ID",
+                help_text="仅接收 Plex webhook 中 Account.id 与此值完全一致的用户。",
+            ),
+        ),
+    )
+
+    def receive(
+        self, payload_text: str, values: Mapping[str, str]
+    ) -> InboundResult:
+        allowed_account_id = str(values.get("account_id") or "").strip()
+        if not allowed_account_id:
+            return InboundResult(None, "Plex 用户 ID 尚未配置，事件已忽略")
+
+        payload = _load_payload(payload_text)
+        account = payload.get("Account") or {}
+        account_id = str(account.get("id") or "").strip() if isinstance(account, dict) else ""
+        if not account_id or account_id != allowed_account_id:
+            return InboundResult(None, "Plex Account ID 不匹配，事件已忽略")
+        return InboundResult(_parse_payload(payload))
+
+
+adapter = PlexAdapter()

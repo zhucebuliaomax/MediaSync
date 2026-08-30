@@ -106,6 +106,8 @@ class TMDBClient:
                     tmdb_id = int(item["show_id"])
                     season = int(item.get("season_number") or season or 0)
                     break
+            if not tmdb_id and tmdb_ids:
+                tmdb_id = tmdb_ids[0]
             if not tmdb_id or season is None:
                 raise RuntimeError("TMDB 无法确定剧目 ID 或季号")
             details = await self._tv_details(tmdb_id)

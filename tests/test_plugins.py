@@ -23,8 +23,8 @@ plugin = Demo()
 '''
 
 
-def test_discover_reloads_changed_plugin_directory(tmp_path, monkeypatch):
-    plugin_loader._cache.clear()
+def test_discover_keeps_startup_registry_until_process_reset(tmp_path, monkeypatch):
+    plugin_loader.reset_plugin_registry()
     monkeypatch.setattr(plugin_loader, "settings", SimpleNamespace(plugin_dir=str(tmp_path)))
     directory = Path(tmp_path) / "demo"
     directory.mkdir()
@@ -38,4 +38,10 @@ def test_discover_reloads_changed_plugin_directory(tmp_path, monkeypatch):
     path.write_text(PLUGIN_SOURCE.format(name="second"), encoding="utf-8")
     plugins, problems = plugin_loader.discover()
     assert not problems
+    assert plugins[0].manifest.name == "first"
+
+    plugin_loader.reset_plugin_registry()
+    plugins, problems = plugin_loader.discover()
+    assert not problems
     assert plugins[0].manifest.name == "second"
+    plugin_loader.reset_plugin_registry()

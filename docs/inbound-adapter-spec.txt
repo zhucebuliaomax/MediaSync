@@ -1,0 +1,350 @@
+MediaSync 事件源适配器开发规范
+版本：Inbound Adapter 1
+
+适用范围
+========
+
+本文档定义 MediaSync 内置事件源适配器的职责、设置接口和接入约束。事件源适配器负责接收
+特定上游服务的原始 webhook，执行来源专属的准入判断，并转换成 SyncCore 接受的标准
+MediaEvent。
+
+事件源适配器与标注插件处于系统的两端：
+
+  原始 webhook
+      → 事件源适配器
+      → MediaEvent
+      → SyncCore / TMDB / 策略计算
+      → AnnotationRequest
+      → 标注插件
+
+标准 JSON 发送端不需要实现事件源适配器，应直接遵循 standard-webhook-spec.txt。只有无法
+直接发送标准格式、需要解析平台专有 payload 或执行平台专有过滤的服务，才需要新增适配器。
+
+
+1. 系统边界
+===========
+
+事件源适配器负责：
+
+  - 解析上游服务的原始请求内容；
+  - 将来源事件名映射为 SyncCore 标准事件名；
+  - 提取用户、媒体层级、季集号、评分和外部编号；
+  - 根据适配器设置执行用户、实例或其他来源专属的准入判断；
+  - 为上游事件生成稳定的幂等键；
+  - 返回标准 MediaEvent，或明确表示该事件应被忽略。
+
+事件源适配器不得：
+
+  - 调用标注插件；
+  - 直接生成 AnnotationRequest；
+  - 查询或修改目标标注平台；
+  - 决定启用哪些标注插件；
+  - 把上游专有字段加入 SyncCore 的处理逻辑；
+  - 根据标题猜测唯一媒体条目；
+  - 在响应、日志或异常中泄露 webhook secret、token 等凭据。
+
+SyncCore 只接收已经通过准入判断的 MediaEvent。被适配器忽略的请求不得进入 SyncCore、执行
+TMDB 查询或产生标注插件调用。
+
+
+2. 管理页与设置边界
+===================
+
+后台管理页属于 MediaSync 应用层，不属于 SyncCore。管理页提供通用的“事件来源”设置界面，
+但不理解设置字段的业务含义。
+
+每个适配器通过 manifest.settings 声明需要的字段。管理页统一负责：
+
+  - 按字段声明渲染输入控件；
+  - 校验 required 字段是否为空；
+  - 保存或更新设置；
+  - 已配置时隐藏输入框；
+  - 允许用户重新进入编辑状态。
+
+适配器负责：
+
+  - 决定需要哪些设置；
+  - 提供字段名称、占位内容和帮助文字；
+  - 可选地进一步验证设置值；
+  - 在 receive() 中解释设置并执行过滤。
+
+适配器设置使用独立命名空间：
+
+  inbound_adapter_{adapter_id}_{field_key}
+
+不得读取标注插件的 plugin_* 设置，也不得把适配器条件写入 SyncCore 设置。
+
+
+3. API 模型
+===========
+
+接口定义位于 mediasync.inbound.adapter_api。
+
+InboundSettingField
+-------------------
+
+  @dataclass(frozen=True)
+  class InboundSettingField:
+      key: str
+      label: str
+      required: bool = False
+      secret: bool = False
+      placeholder: str = ""
+      help_text: str = ""
+
+字段语义：
+
+  key
+    设置的稳定程序标识。修改 key 会使已有配置失效。
+
+  label
+    管理页显示名称。
+
+  required
+    为 true 时，管理页拒绝保存空值。适配器仍必须在 receive() 中处理未配置状态，不能假定
+    数据库中必然存在该值。
+
+  secret
+    为 true 时使用密码输入框，并且编辑时不向页面回填已有值。当前 Plex Account ID 不是
+    secret。
+
+  placeholder / help_text
+    输入框提示和字段说明。不得在其中放置真实账号、token 或部署专属值。
+
+
+InboundAdapterManifest
+----------------------
+
+  @dataclass(frozen=True)
+  class InboundAdapterManifest:
+      adapter_id: str
+      name: str
+      description: str
+      settings: tuple[InboundSettingField, ...] = ()
+
+字段语义：
+
+  adapter_id
+    稳定、唯一的程序标识，同时用于设置命名空间和路由查找。例如 plex。发布后不应随意
+    修改。
+
+  name
+    管理页显示名称，例如 Plex。
+
+  description
+    简要说明适配器接收什么事件以及采用什么准入条件。
+
+  settings
+    由适配器定义的设置字段。没有设置时使用空元组。
+
+
+InboundResult
+-------------
+
+  @dataclass(frozen=True)
+  class InboundResult:
+      event: MediaEvent | None
+      message: str = ""
+
+返回语义：
+
+  event 不为 None
+    请求已通过适配器准入判断，可以交给 SyncCore。
+
+  event 为 None
+    请求合法但不符合当前适配器条件，应以成功忽略处理。message 应提供简短原因，但不能
+    包含敏感配置值。
+
+格式错误与成功忽略必须区分。无法解析来源 payload 时应抛出适配器专属 ValueError 子类，
+由 HTTP 层转换成 400；用户不匹配、实例不匹配或适配器尚未配置则返回 InboundResult(None)。
+
+
+InboundAdapter
+--------------
+
+适配器必须提供 manifest 和 receive()：
+
+  class InboundAdapter(Protocol):
+      manifest: InboundAdapterManifest
+
+      def receive(
+          self,
+          payload_text: str,
+          values: Mapping[str, str],
+      ) -> InboundResult:
+          ...
+
+receive() 接收原始 payload 文本和属于该适配器的设置字典。它不应自行访问数据库、管理页
+session 或标注插件配置。当前 receive() 是同步方法，因此不得执行网络请求或其他长时间阻塞
+操作。
+
+适配器可以额外提供 validate_settings(values)。管理页保存设置时会调用它；方法可以同步或
+异步，验证失败时应抛出不包含凭据的异常。validate_settings 只负责配置合法性，不能代替
+receive() 的运行时准入检查。
+
+
+4. 标准 MediaEvent
+==================
+
+通过准入判断后，适配器必须构造 mediasync.models.MediaEvent：
+
+  MediaEvent(
+      source="service-id",
+      event_type="playback.completed",
+      media_type="episode",
+      title="示例剧",
+      user="example-user",
+      external_ids=(ExternalId("tmdb", "12345"),),
+      idempotency_key="service:opaque-key",
+      season_number=1,
+      episode_number=2,
+      rating=None,
+      requested_status=None,
+      occurred_at=aware_datetime,
+      raw=source_payload,
+      display_title="示例剧 第一季 第二集",
+  )
+
+关键约束：
+
+  source
+    稳定的来源标识，不是用户提供的任意显示名称。
+
+  event_type
+    只能向核心提交当前支持的标准事件：playback.completed、rating.changed、
+    status.changed。无法映射的合法来源事件可以使用 unsupported，使核心只记录并忽略。
+
+  media_type
+    来源动作层级：movie、show、season、episode。不得提前把 season 或 episode 改成 show；
+    SyncCore 会在 TMDB 解析后统一作品，同时通过 source_media_type 和季集号保留原始层级。
+
+  external_ids
+    应提取来源提供的可靠编号。优先保留 IMDb、TMDB、TVDB 等明确 provider，不得只用标题
+    构造伪编号。
+
+  idempotency_key
+    同一来源逻辑事件及其网络重试必须生成相同值。不能使用接收时间或随机数。不同用户、
+    媒体、动作或评分变更不得意外共用同一键。
+
+  occurred_at
+    必须是带时区 datetime。来源没有可靠时间时可以使用当前 UTC 时间，但会降低跨重启去重
+    能力，因此幂等键必须另有稳定依据。
+
+  raw
+    仅用于入站审计。SyncCore 和标注插件不得依赖其中的来源专有字段。
+
+
+5. Plex 适配器约定
+=================
+
+内置 Plex 适配器的 adapter_id 为 plex，声明一个必填设置：
+
+  InboundSettingField(
+      key="account_id",
+      label="用户 ID",
+      required=True,
+      placeholder="Account ID",
+  )
+
+Plex Account ID 是该适配器的准入身份。处理规则按顺序为：
+
+  1. account_id 未配置：成功忽略，不解析或分发事件；
+  2. payload 不是有效 JSON 或缺少基本结构：请求错误；
+  3. payload.Account.id 缺失或与配置值不完全一致：成功忽略；
+  4. Account ID 匹配：解析 Plex payload，生成 MediaEvent 并交给 SyncCore。
+
+比较时将 JSON 数字或字符串统一转换为去除首尾空格的字符串，再进行区分大小写的精确匹配。
+不得用 Account.title 代替 Account.id 执行准入判断。Account.title 仍可作为 MediaEvent.user
+用于日志展示。
+
+Plex 事件映射：
+
+  media.scrobble  → playback.completed
+  media.rate      → rating.changed
+  其他事件         → unsupported
+
+被 Account ID 过滤的请求返回 HTTP 200，并带 ignored=true。它不会写入 SyncCore 投递日志、
+查询 TMDB 或调用标注插件。
+
+
+6. 注册新适配器
+===============
+
+当前事件源适配器是随 MediaSync 发布的内置组件，不使用标注插件目录的动态加载机制。新增
+适配器时需要：
+
+  1. 在 mediasync/inbound/ 下创建来源模块；
+  2. 导出一个实现 manifest 和 receive() 的 adapter 实例；
+  3. 在 mediasync.inbound.registry 的 _ADAPTERS 中注册该实例；
+  4. 增加相应 HTTP 入口或将来源路由连接到该适配器；
+  5. 为设置保存、准入过滤、事件转换和错误响应编写测试；
+  6. 更新部署说明和来源服务的 webhook 配置说明。
+
+不得仅注册 adapter 而没有明确 HTTP 入口。registry 负责适配器发现和设置命名空间，不负责
+读取 HTTP body 或选择来源协议。
+
+
+7. 最小实现示例
+===============
+
+  from typing import Mapping
+
+  from mediasync.inbound.adapter_api import (
+      InboundAdapterManifest,
+      InboundResult,
+      InboundSettingField,
+  )
+
+
+  class CatalogServerAdapter:
+      manifest = InboundAdapterManifest(
+          adapter_id="catalog_server",
+          name="Catalog Server",
+          description="接收 Catalog Server 事件并按实例 ID 过滤。",
+          settings=(
+              InboundSettingField(
+                  key="instance_id",
+                  label="实例 ID",
+                  required=True,
+                  placeholder="Instance ID",
+              ),
+          ),
+      )
+
+      def receive(
+          self,
+          payload_text: str,
+          values: Mapping[str, str],
+      ) -> InboundResult:
+          allowed = values.get("instance_id", "").strip()
+          if not allowed:
+              return InboundResult(None, "实例 ID 尚未配置，事件已忽略")
+
+          payload = parse_source_json(payload_text)
+          if str(payload.get("instance_id") or "").strip() != allowed:
+              return InboundResult(None, "实例 ID 不匹配，事件已忽略")
+
+          return InboundResult(to_media_event(payload))
+
+
+  adapter = CatalogServerAdapter()
+
+示例中的 parse_source_json 和 to_media_event 必须由来源模块实现，并遵守第 4 节的标准事件
+约束。
+
+
+8. 验收清单
+===========
+
+  [ ] adapter_id 稳定且在 registry 中唯一。
+  [ ] 所有设置均由 manifest.settings 声明，没有在管理页写来源专属字段。
+  [ ] required 设置为空时安全忽略，不会默认允许所有请求。
+  [ ] 来源身份使用稳定 ID，不依赖可修改的显示用户名。
+  [ ] 不匹配事件在进入 SyncCore 前结束，并返回成功忽略。
+  [ ] 格式错误与条件不匹配使用不同结果。
+  [ ] 只输出标准事件名和标准媒体层级。
+  [ ] 季、集上下文没有在适配器中丢失或提前合并。
+  [ ] 幂等键能够覆盖来源服务的正常网络重试。
+  [ ] receive() 不访问数据库、不发网络请求、不调用 TMDB 或标注插件。
+  [ ] 设置值和原始 webhook 中的凭据不会进入响应或异常。
+  [ ] 包含未配置、匹配、不匹配、格式错误和成功转换测试。

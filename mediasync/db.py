@@ -30,6 +30,15 @@ def init_db() -> None:
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            """
+        )
+        existing_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(deliveries)")
+        }
+        if existing_columns and "source_user" not in existing_columns:
+            conn.execute("DROP TABLE deliveries")
+        conn.executescript(
+            """
             CREATE TABLE IF NOT EXISTS deliveries (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 event_key TEXT NOT NULL UNIQUE,
@@ -39,7 +48,7 @@ def init_db() -> None:
                 media_title TEXT NOT NULL,
                 media_type TEXT NOT NULL,
                 media_ids TEXT NOT NULL,
-                plex_user TEXT NOT NULL,
+                source_user TEXT NOT NULL,
                 request_body TEXT NOT NULL,
                 status TEXT NOT NULL,
                 result TEXT NOT NULL
@@ -57,6 +66,22 @@ def get_setting(key: str) -> str | None:
     with connect() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else None
+
+
+def get_settings(keys: list[str] | tuple[str, ...]) -> dict[str, str]:
+    """Fetch several settings with one connection/query.
+
+    Dashboard rendering used to open a new SQLite connection for every plugin
+    field, which becomes surprisingly expensive on network-mounted volumes.
+    """
+    if not keys:
+        return {}
+    placeholders = ",".join("?" for _ in keys)
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT key, value FROM settings WHERE key IN ({placeholders})", keys
+        ).fetchall()
+    return {str(row["key"]): str(row["value"]) for row in rows}
 
 
 def set_setting(key: str, value: str) -> None:
@@ -79,12 +104,12 @@ def begin_delivery(data: dict[str, Any]) -> tuple[int, bool]:
             cursor = conn.execute(
                 """INSERT INTO deliveries(
                     event_key,received_at,source,event_type,media_title,media_type,
-                    media_ids,plex_user,request_body,status,result
+                    media_ids,source_user,request_body,status,result
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     data["event_key"], now(), data["source"], data["event_type"],
                     data["media_title"], data["media_type"], json.dumps(data["media_ids"]),
-                    data["plex_user"], data["request_body"], "processing", "",
+                    data["source_user"], data["request_body"], "processing", "",
                 ),
             )
             _prune_deliveries(conn)

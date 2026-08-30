@@ -1,26 +1,36 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import hmac
+import inspect
 import json
 import logging
 import secrets
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from mediasync import db
 from mediasync.config import settings
-from mediasync.inbound.plex import display_title
+from mediasync.inbound.registry import (
+    adapters as inbound_adapters,
+    get_adapter,
+    setting_key as inbound_setting_key,
+    values_for as inbound_values_for,
+)
 from mediasync.synccore.plugin_loader import (
     context_for,
     discover,
     get_plugin,
+    initialize_plugins,
     is_enabled,
     setting_key,
 )
@@ -33,6 +43,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init_db()
+    initialize_plugins()
     yield
 
 
@@ -62,6 +73,10 @@ PLUGIN_STATUS_LABELS = {
     None: "未生效",
 }
 
+IDENTITY_CACHE_SECONDS = 60.0
+IDENTITY_TIMEOUT_SECONDS = 4.0
+_identity_cache: dict[str, tuple[str, float, Any]] = {}
+
 
 def _pretty_content(value: Any) -> str:
     if isinstance(value, str):
@@ -83,15 +98,6 @@ def _parse_json(value: Any) -> Any:
 
 def _delivery_view(delivery: Any, plugins: list[Any]) -> dict[str, Any]:
     view = dict(delivery)
-    request_data = _parse_json(delivery["request_body"])
-    if isinstance(request_data, dict):
-        metadata = request_data.get("Metadata")
-        if isinstance(metadata, dict):
-            media_type = str(metadata.get("type") or delivery["media_type"])
-            view["media_title"] = display_title(
-                metadata, media_type, str(delivery["media_title"])
-            )
-
     result_data = _parse_json(delivery["result"])
     entries: list[dict[str, Any]] = []
     if isinstance(result_data, dict):
@@ -222,15 +228,43 @@ async def logout(request: Request, csrf: str = Form(...)):
     return redirect("/login")
 
 
+def _identity_signature(plugin: Any, context: Any) -> str:
+    source = "\0".join(context.get(key) for key in plugin.manifest.credential_keys)
+    return hashlib.sha256(source.encode()).hexdigest()
+
+
+def _cached_identity(plugin: Any, context: Any) -> Any:
+    cached = _identity_cache.get(plugin.manifest.plugin_id)
+    signature = _identity_signature(plugin, context)
+    if cached and cached[0] == signature and cached[1] > time.monotonic():
+        return cached[2]
+    return None
+
+
+async def _check_plugin_identity(plugin: Any, context: Any) -> Any:
+    identity_method = getattr(plugin, "identity", None)
+    if not callable(identity_method):
+        return None
+    try:
+        identity = await asyncio.wait_for(
+            identity_method(context), timeout=IDENTITY_TIMEOUT_SECONDS
+        )
+    except TimeoutError:
+        identity = {"username": "账号检查超时，可稍后重试", "invalid": True}
+    except Exception as exc:
+        identity = {"username": f"插件检查失败：{exc}", "invalid": True}
+    _identity_cache[plugin.manifest.plugin_id] = (
+        _identity_signature(plugin, context),
+        time.monotonic() + IDENTITY_CACHE_SECONDS,
+        identity,
+    )
+    return identity
+
+
 async def plugin_view(plugin: Any) -> dict[str, Any]:
     context = context_for(plugin)
-    identity = None
     identity_method = getattr(plugin, "identity", None)
-    if callable(identity_method):
-        try:
-            identity = await identity_method(context)
-        except Exception as exc:
-            identity = {"username": f"插件检查失败：{exc}", "invalid": True}
+    identity = _cached_identity(plugin, context)
     auth_method = getattr(plugin, "auth_start", None)
     availability = getattr(plugin, "auth_available", None)
     auth_available = callable(auth_method) and (
@@ -244,10 +278,23 @@ async def plugin_view(plugin: Any) -> dict[str, Any]:
         "manifest": plugin.manifest,
         "enabled": is_enabled(plugin.manifest.plugin_id),
         "identity": identity,
+        "identity_check_available": callable(identity_method),
         "auth_available": auth_available,
         "configured": any(context.get(key) for key in plugin.manifest.credential_keys),
         "settings_configured": settings_configured,
         "values": context.values,
+    }
+
+
+def inbound_adapter_view(adapter: Any) -> dict[str, Any]:
+    values = inbound_values_for(adapter)
+    required_settings = [field for field in adapter.manifest.settings if field.required]
+    return {
+        "manifest": adapter.manifest,
+        "settings_configured": bool(required_settings) and all(
+            values.get(field.key) for field in required_settings
+        ),
+        "values": values,
     }
 
 
@@ -257,6 +304,7 @@ async def dashboard(request: Request):
         return redirect("/login")
     plugins, plugin_problems = discover()
     plugin_views = [await plugin_view(plugin) for plugin in plugins]
+    adapter_views = [inbound_adapter_view(adapter) for adapter in inbound_adapters()]
     return templates.TemplateResponse(
         request,
         "dashboard.html",
@@ -264,12 +312,14 @@ async def dashboard(request: Request):
             "csrf": csrf_token(request),
             "tmdb_api_configured": bool(db.get_setting("tmdb_api_token")),
             "plugins": plugin_views,
+            "inbound_adapters": adapter_views,
             "plugin_problems": plugin_problems,
             "deliveries": _delivery_views(db.recent_deliveries(5), plugins),
             "log_source": "dashboard",
             "notice": request.query_params.get("notice"),
             "error": request.query_params.get("error"),
             "edit": request.query_params.get("edit"),
+            "edit_adapter": request.query_params.get("edit_adapter"),
         },
     )
 
@@ -290,6 +340,7 @@ async def save_tmdb_api_token(
         db.delete_setting(setting_key("tmdb", "account_id"))
         db.delete_setting(setting_key("tmdb", "username"))
     db.set_setting("tmdb_api_token", token)
+    _identity_cache.clear()
     return redirect("/?notice=TMDB+API+token+已验证并保存")
 
 
@@ -308,6 +359,47 @@ async def log_detail(request: Request, delivery_id: int):
         "csrf": csrf_token(request),
         "log_source": request.query_params.get("from"),
     })
+
+
+@app.post("/inbound-adapters/{adapter_id}/settings")
+async def save_inbound_adapter_settings(
+    request: Request, adapter_id: str, csrf: str = Form(...)
+):
+    require_auth(request)
+    check_csrf(request, csrf)
+    adapter = get_adapter(adapter_id)
+    if adapter is None:
+        raise HTTPException(status_code=404, detail="事件源不存在")
+    current = inbound_values_for(adapter)
+    form = await request.form()
+    updates: dict[str, str] = {}
+    for field in adapter.manifest.settings:
+        value = str(form.get(field.key) or "").strip()
+        if field.secret and not value:
+            value = current.get(field.key, "")
+        if field.required and not value:
+            return redirect(
+                f"/?{urlencode({'error': f'{field.label}不能为空', 'edit_adapter': adapter_id})}"
+            )
+        updates[field.key] = value
+    try:
+        validator = getattr(adapter, "validate_settings", None)
+        if callable(validator):
+            validated = validator(updates)
+            if inspect.isawaitable(validated):
+                await validated
+    except Exception as exc:
+        logger.exception("事件源 %s 配置失败", adapter_id)
+        message = str(exc) or f"{adapter.manifest.name} 配置失败"
+        return redirect(
+            f"/?{urlencode({'error': message, 'edit_adapter': adapter_id})}"
+        )
+    for key, value in updates.items():
+        if value:
+            db.set_setting(inbound_setting_key(adapter_id, key), value)
+        else:
+            db.delete_setting(inbound_setting_key(adapter_id, key))
+    return redirect(f"/?notice={adapter.manifest.name}+设置已保存")
 
 
 @app.get("/logs", response_class=HTMLResponse)
@@ -359,6 +451,7 @@ async def save_plugin_settings(
             db.set_setting(setting_key(plugin_id, key), value)
         else:
             db.delete_setting(setting_key(plugin_id, key))
+    _identity_cache.pop(plugin_id, None)
     return redirect(f"/?notice={plugin.manifest.name}+配置已验证并保存")
 
 
@@ -377,7 +470,46 @@ async def set_plugin_enabled(
     active = enabled == "1"
     db.set_setting(setting_key(plugin_id, "enabled"), "1" if active else "0")
     state = "已启用" if active else "已断开"
+    if request.headers.get("x-mediasync-request") == "json":
+        return JSONResponse({"ok": True, "enabled": active, "message": f"{plugin.manifest.name} {state}"})
     return redirect(f"/?notice={plugin.manifest.name}+{state}")
+
+
+@app.post("/plugins/{plugin_id}/check")
+async def check_plugin_connection(
+    request: Request, plugin_id: str, csrf: str = Form(...)
+):
+    require_auth(request)
+    check_csrf(request, csrf)
+    plugin = get_plugin(plugin_id)
+    if plugin is None:
+        raise HTTPException(status_code=404, detail="插件不存在")
+    context = context_for(plugin)
+    if not callable(getattr(plugin, "identity", None)):
+        return JSONResponse({"ok": False, "message": "该插件不支持连接检查"}, status_code=400)
+    identity = await _check_plugin_identity(plugin, context)
+    if identity is None:
+        return JSONResponse({"ok": False, "message": "请先配置或登录插件账号"}, status_code=400)
+    invalid = bool(identity.get("invalid")) if isinstance(identity, dict) else False
+    if isinstance(identity, dict):
+        label = str(
+            identity.get("display_name")
+            or identity.get("username")
+            or identity.get("name")
+            or identity.get("handle")
+            or plugin.manifest.name
+        )
+    else:
+        label = plugin.manifest.name
+    return JSONResponse(
+        {
+            "ok": not invalid,
+            "invalid": invalid,
+            "label": label,
+            "message": label if invalid else f"{plugin.manifest.name} 连接正常",
+        },
+        status_code=422 if invalid else 200,
+    )
 
 
 @app.post("/plugins/{plugin_id}/disconnect")
@@ -391,6 +523,7 @@ async def disconnect_plugin(
         raise HTTPException(status_code=404, detail="插件不存在")
     for key in plugin.manifest.credential_keys:
         db.delete_setting(setting_key(plugin_id, key))
+    _identity_cache.pop(plugin_id, None)
     db.set_setting(setting_key(plugin_id, "enabled"), "0")
     return redirect(f"/?notice=已断开+{plugin.manifest.name}+账号连接")
 
@@ -446,6 +579,7 @@ async def plugin_oauth_callback(request: Request, plugin_id: str):
         if key not in plugin.manifest.credential_keys:
             continue
         db.set_setting(setting_key(plugin_id, key), str(value))
+    _identity_cache.pop(plugin_id, None)
     return redirect(f"/?notice={plugin.manifest.name}+登录成功")
 
 

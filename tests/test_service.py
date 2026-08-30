@@ -9,7 +9,7 @@ from mediasync.synccore import service
 def test_standardize_always_outputs_tmdb_and_imdb_ids():
     event = MediaEvent(
         source="plex",
-        event_type="media.scrobble",
+        event_type="playback.completed",
         media_type="movie",
         title="Movie",
         user="u",
@@ -30,7 +30,7 @@ def test_standardize_always_outputs_tmdb_and_imdb_ids():
 def test_standardize_preserves_source_imdb_and_uses_resolved_tmdb_id():
     event = MediaEvent(
         source="plex",
-        event_type="media.scrobble",
+        event_type="playback.completed",
         media_type="episode",
         title="Episode",
         user="u",
@@ -58,7 +58,7 @@ async def test_process_policy_contains_empty_imdb_id(monkeypatch):
     finished = {}
     event = MediaEvent(
         source="plex",
-        event_type="media.scrobble",
+        event_type="playback.completed",
         media_type="movie",
         title="Movie",
         user="u",
@@ -100,6 +100,26 @@ def test_marker_result_requires_normalized_status():
         service.MarkerResult("demo", True, "legacy")
 
 
+def test_standardize_preserves_explicit_status_intent():
+    event = MediaEvent(
+        source="standard-client",
+        event_type="status.changed",
+        media_type="show",
+        title="Show",
+        user="u",
+        external_ids=(ExternalId("tmdb", "100"),),
+        idempotency_key="status-key",
+        requested_status="wishlist",
+    )
+
+    request = service.standardize(
+        event, ResolvedMedia("show", 100, "Show", "complete")
+    )
+
+    assert request.status == "wishlist"
+    assert request.rating is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("source_type", "season", "episode"),
@@ -126,7 +146,7 @@ async def test_all_show_rating_scopes_are_output_to_plugins(
     monkeypatch.setattr(service.db, "get_setting", lambda _: "api-token")
     event = MediaEvent(
         source="plex",
-        event_type="media.rate",
+        event_type="rating.changed",
         media_type=source_type,
         title="Silo",
         user="u",

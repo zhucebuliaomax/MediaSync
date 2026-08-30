@@ -38,7 +38,12 @@ def _standard_external_ids(
 
 
 def standardize(event: MediaEvent, media: ResolvedMedia) -> AnnotationRequest:
-    status = None if event.event_type == "media.rate" else media.desired_status
+    if event.event_type == "rating.changed":
+        status = None
+    elif event.event_type == "status.changed":
+        status = event.requested_status
+    else:
+        status = media.desired_status
     return AnnotationRequest(
         schema_version="1.0",
         event_key=event.idempotency_key,
@@ -57,7 +62,7 @@ def standardize(event: MediaEvent, media: ResolvedMedia) -> AnnotationRequest:
             is_last_episode=media.is_last_episode,
         ),
         status=status,
-        rating=event.rating if event.event_type == "media.rate" else None,
+        rating=event.rating if event.event_type == "rating.changed" else None,
     )
 
 
@@ -70,31 +75,44 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
             "media_title": event.display_title or event.title,
             "media_type": event.media_type,
             "media_ids": [f"{item.provider}:{item.value}" for item in event.external_ids],
-            "plex_user": event.user,
+            "source_user": event.user,
             "request_body": raw_text[:20000],
         }
     )
     if not created:
         return True, "重复事件，已忽略"
 
-    if event.event_type not in ("media.scrobble", "media.rate"):
+    if event.event_type not in (
+        "playback.completed",
+        "rating.changed",
+        "status.changed",
+    ):
         message = f"忽略事件类型 {event.event_type}"
         db.finish_delivery(delivery_id, "ignored", message)
         return True, message
 
-    if event.event_type == "media.rate":
+    if event.event_type == "rating.changed":
         if event.media_type not in ("movie", "show", "season", "episode"):
             message = f"忽略 {event.media_type} 评分"
             db.finish_delivery(delivery_id, "ignored", message)
             return True, message
         if event.rating is None:
-            message = "评分事件缺少 userRating"
+            message = "评分事件缺少标准化评分"
             db.finish_delivery(delivery_id, "failed", message)
             return False, message
-    elif event.media_type not in ("movie", "episode"):
+    elif event.event_type == "playback.completed" and event.media_type not in (
+        "movie",
+        "episode",
+    ):
         message = f"忽略 {event.media_type} 完播事件"
         db.finish_delivery(delivery_id, "ignored", message)
         return True, message
+    elif event.event_type == "status.changed" and event.requested_status not in {
+        "wishlist", "progress", "complete", "dropped"
+    }:
+        message = "状态事件缺少有效的标准化状态"
+        db.finish_delivery(delivery_id, "failed", message)
+        return False, message
 
     if not event.external_ids:
         message = "未找到 IMDb 或 TMDB 编号"

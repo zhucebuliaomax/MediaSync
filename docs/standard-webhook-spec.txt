@@ -1,0 +1,292 @@
+MediaSync 标准 Webhook 入站规范
+版本：Standard Webhook 1.0
+
+适用范围
+========
+
+本文档定义外部服务向 MediaSync 提交标准媒体事件时使用的稳定 HTTP 和 JSON 契约。发送端只需
+按照本规范构造请求，不需要了解 Plex payload、TMDB 查询过程或任何标注插件的接口。
+
+标准事件用于表达已经发生的用户意图或播放结果。SyncCore 接收事件后负责幂等、TMDB 匹配、
+剧集状态计算以及插件分发。发送端不得直接构造 AnnotationRequest，也不得填写
+is_last_episode 或插件 capability 等核心计算结果。
+
+
+1. HTTP 契约
+===========
+
+端点：
+
+  POST /webhooks/standard
+
+请求必须使用：
+
+  Content-Type: application/json
+
+设置 WEBHOOK_SECRET 后，推荐使用请求头传递：
+
+  X-Webhook-Secret: <WEBHOOK_SECRET>
+
+为适应只能配置 URL 的 webhook 发送端，也接受查询参数：
+
+  /webhooks/standard?secret=<WEBHOOK_SECRET>
+
+请求体上限为 64 KiB。认证失败返回 401，Content-Type 不正确返回 415，JSON 或字段不符合本
+规范返回 400。事件进入 SyncCore 后无法完成 TMDB 解析或插件处理时返回 422。成功、重复或
+按策略忽略均返回 200。
+
+响应结构固定为：
+
+  {
+    "ok": true,
+    "message": "处理结果摘要",
+    "event_key": "standard:..."
+  }
+
+发送端应以 HTTP 状态码和 ok 判断结果，不应解析自然语言 message。event_key 是核心内部的
+不透明幂等键，不应由发送端预先计算。
+
+
+2. 完整数据模型
+===============
+
+  {
+    "schema_version": "1.0",
+    "event_id": "server-a:user-42:item-9001:completed:20260830T043000Z",
+    "source": "my-media-server",
+    "event_type": "playback.completed",
+    "occurred_at": "2026-08-30T12:30:00+08:00",
+    "user": "max",
+    "media": {
+      "type": "episode",
+      "title": "示例剧",
+      "display_title": "示例剧 第一季 第二集",
+      "season_number": 1,
+      "episode_number": 2,
+      "external_ids": [
+        {"provider": "tmdb", "value": "12345"},
+        {"provider": "tvdb", "value": "67890"}
+      ]
+    },
+    "status": null,
+    "rating": null
+  }
+
+未在相应事件中使用的 status 和 rating 可以省略。其余可选字段也应直接省略，不要使用空
+字符串、0 或虚构编号占位。
+
+
+3. 顶层字段
+===========
+
+schema_version
+  必填字符串，当前固定为 "1.0"。发送端必须显式填写，不能省略或使用数值 1.0。
+
+event_id
+  必填非空字符串，最长 256 个字符。它表示来源系统中的一次逻辑事件，并且在同一 source
+  下必须稳定且唯一。网络重试必须复用原 event_id；不得每次重试都生成新值。
+
+  SyncCore 使用 source 与 event_id 共同生成幂等键。因此两个来源可使用相同 event_id，
+  同一来源重复发送则只处理一次。
+
+source
+  必填字符串，最长 64 个字符。用于标识发送事件的服务或实例，只能包含字母、数字、点、
+  下划线和连字符，并以字母或数字开头。值会规范为小写。建议使用稳定值，例如：
+
+    jellyfin.home
+    automation.trakt-import
+    media-server-2
+
+  source 是审计来源，不是插件名称，也不决定向哪些插件分发。
+
+event_type
+  必填枚举，见第 5 节。这里只使用 SyncCore 的标准事件语义，不应填写来源服务自己的事件名。
+
+occurred_at
+  必填 ISO 8601 时间，必须带 UTC 标记 Z 或明确时区偏移。例如：
+
+    2026-08-30T04:30:00Z
+    2026-08-30T12:30:00+08:00
+
+  这是事件实际发生时间，不是 HTTP 请求发送或重试时间。
+
+user
+  可选字符串，表示来源系统中的用户 ID 或稳定用户名。当前为空时仍可处理，但多用户环境应
+  始终填写。它用于审计及未来的账号映射，不应放入访问令牌、邮箱密码等凭据。
+
+status
+  仅 status.changed 使用，见第 6 节。
+
+rating
+  仅 rating.changed 使用，是 0 到 10（含边界）的 JSON 数字。发送端必须先将其他量表线性
+  换算到 0–10。例如五星制 4 星换算为 8，而不是直接发送 4。
+
+
+4. media 对象
+==============
+
+type
+  必填枚举：movie、show、season、episode。
+
+title
+  必填非空字符串，最长 512 个字符。应填写作品标题；episode 通常填写所属剧集标题。标题
+  用于日志和候选校验，不能替代可靠外部编号。
+
+display_title
+  可选字符串，用于日志展示。可以包含季度、集数和单集标题。不填写时使用 title。它不参与
+  TMDB 匹配和幂等计算。
+
+season_number
+  season 和 episode 必填的正整数。movie 和 show 应省略。
+
+episode_number
+  episode 必填的正整数，其他类型应省略。
+
+external_ids
+  必填非空数组。每项固定包含 provider 和 value 两个非空字符串。同一 provider 可以出现
+  多次，重复的 provider/value 组合会被折叠。至少必须包含一个 SyncCore 可解析的编号：
+
+    {"provider": "tmdb", "value": "12345"}
+    {"provider": "imdb", "value": "tt1234567"}
+    {"provider": "tvdb", "value": "67890"}
+
+  provider 会规范为小写。tmdb 与 tvdb 必须是正整数字符串，imdb 必须符合 tt 后跟数字的
+  格式。其他 provider 可以随事件保留并传给插件，但不能作为唯一的 TMDB 匹配依据。
+
+  movie 的 tmdb 编号必须是 TMDB movie ID。show、season 和 episode 的 tmdb 编号应是所属
+  整部剧的 TMDB tv ID；不要填写 TMDB 单集 ID。季号和集号分别由 season_number、
+  episode_number 表达。
+
+
+5. 标准事件类型
+===============
+
+playback.completed
+  表示一次电影或单集播放已达到来源系统认定的完成条件。media.type 只允许 movie 或
+  episode，不得携带 status 或 rating。
+
+  movie 会生成 complete。episode 会由 SyncCore 查询 TMDB：常规最后一集生成 complete，
+  其他集生成 progress。发送端不应自行判断 is_last_episode。
+
+rating.changed
+  表示用户设置或修改了评分。movie、show、season、episode 均可使用。必须携带 rating，
+  不得携带 status。评分只修改评分，SyncCore 不会由评分推断观看状态。
+
+status.changed
+  表示用户明确设置媒体状态。movie、show、season、episode 均可使用。必须携带 status，
+  不得携带 rating。此事件独立于 Plex 当前可提供的 webhook，用于能够表达状态意图的服务、
+  自动化流程或导入工具。
+
+事件与字段矩阵：
+
+  event_type           media.type                    status      rating
+  playback.completed   movie / episode               禁止        禁止
+  rating.changed       movie/show/season/episode     禁止        必填
+  status.changed       movie/show/season/episode     必填        禁止
+
+
+6. 标准状态
+===========
+
+status.changed 的 status 只能是：
+
+  wishlist
+    用户明确表示想看。
+
+  progress
+    用户明确表示正在看。
+
+  complete
+    用户明确表示已经看过或完成。
+
+  dropped
+    用户明确表示弃看。它是独立意图，不能替代删除收藏或清空状态。
+
+插件只会收到自己声明支持的状态。目标平台可能不支持某个状态或某种媒体层级，此时相应插件
+可以忽略该动作。发送端不应根据当前已安装插件删减事件。
+
+
+7. 合法请求示例
+===============
+
+电影想看：
+
+  {
+    "schema_version": "1.0",
+    "event_id": "wish-550-user-max-1",
+    "source": "watchlist-importer",
+    "event_type": "status.changed",
+    "occurred_at": "2026-08-30T04:30:00Z",
+    "user": "max",
+    "media": {
+      "type": "movie",
+      "title": "Fight Club",
+      "external_ids": [
+        {"provider": "tmdb", "value": "550"},
+        {"provider": "imdb", "value": "tt0137523"}
+      ]
+    },
+    "status": "wishlist"
+  }
+
+整剧评分：
+
+  {
+    "schema_version": "1.0",
+    "event_id": "rating-show-196076-20260830-1",
+    "source": "ratings-export",
+    "event_type": "rating.changed",
+    "occurred_at": "2026-08-30T12:35:00+08:00",
+    "user": "max",
+    "media": {
+      "type": "show",
+      "title": "Silo",
+      "external_ids": [
+        {"provider": "tmdb", "value": "125988"}
+      ]
+    },
+    "rating": 8.5
+  }
+
+单集完播：
+
+  {
+    "schema_version": "1.0",
+    "event_id": "playback-episode-125988-s02e03-max-1724992200",
+    "source": "custom-player",
+    "event_type": "playback.completed",
+    "occurred_at": "2026-08-30T12:30:00+08:00",
+    "user": "max",
+    "media": {
+      "type": "episode",
+      "title": "Silo",
+      "display_title": "Silo S02E03",
+      "season_number": 2,
+      "episode_number": 3,
+      "external_ids": [
+        {"provider": "tmdb", "value": "125988"}
+      ]
+    }
+  }
+
+
+8. 发送端实现要求
+=================
+
+一个符合本规范的发送端应满足以下验收项：
+
+  [ ] 只向 /webhooks/standard 发送 application/json。
+  [ ] schema_version 明确为字符串 "1.0"。
+  [ ] 将来源事件映射到三个标准 event_type 之一。
+  [ ] 对同一逻辑事件的所有重试复用 source 和 event_id。
+  [ ] occurred_at 来自事件发生时间，并包含时区。
+  [ ] 至少提供一个真实的 tmdb、imdb 或 tvdb 编号，不用标题猜测或伪造编号。
+  [ ] show、season、episode 的 tmdb 值使用所属整剧 ID。
+  [ ] season 和 episode 提供正确的正整数层级字段。
+  [ ] 评分已换算到 0–10，并且只随 rating.changed 发送。
+  [ ] 状态只使用四个标准值，并且只随 status.changed 发送。
+  [ ] 不发送凭据、来源平台完整对象、插件配置或 SyncCore 计算字段。
+  [ ] 对 2xx 停止重试；对 400/401/415 修正请求或配置后再发送；对 422 记录事件及响应供排查。
+
+未知字段在 1.0 中不具有语义。发送端可以保留自己的原始事件，但不应把任意来源对象附加到
+标准请求中；未来扩展应通过新的规范字段和版本说明完成。

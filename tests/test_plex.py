@@ -1,6 +1,6 @@
 import json
 
-from mediasync.inbound.plex import parse
+from mediasync.inbound.plex import adapter, parse
 
 
 def test_parse_scrobble_extracts_ids():
@@ -15,7 +15,7 @@ def test_parse_scrobble_extracts_ids():
         },
     }
     event = parse(json.dumps(payload))
-    assert event.event_type == "media.scrobble"
+    assert event.event_type == "playback.completed"
     assert [(item.provider, item.value) for item in event.external_ids] == [
         ("imdb", "tt1234567"),
         ("tmdb", "987"),
@@ -42,6 +42,7 @@ def test_parse_rating_and_episode_position():
     }
     event = parse(json.dumps(payload))
     assert event.rating == 9
+    assert event.event_type == "rating.changed"
     assert event.season_number == 2
     assert event.episode_number == 8
     assert event.display_title == "末日地堡第一季第二集"
@@ -75,3 +76,38 @@ def test_parse_season_rating_uses_show_title_and_season_index():
         ("tmdb", "196076"),
         ("tvdb", "1928276"),
     ]
+
+
+def test_adapter_ignores_event_when_account_id_is_not_configured():
+    result = adapter.receive(json.dumps({"Account": {"id": 42}}), {})
+
+    assert result.event is None
+    assert "尚未配置" in result.message
+
+
+def test_adapter_ignores_other_plex_accounts():
+    result = adapter.receive(
+        json.dumps({"Account": {"id": 99}}), {"account_id": "42"}
+    )
+
+    assert result.event is None
+    assert "不匹配" in result.message
+
+
+def test_adapter_accepts_exact_plex_account_id():
+    payload = {
+        "event": "media.scrobble",
+        "Account": {"id": 42, "title": "max"},
+        "Metadata": {
+            "type": "movie",
+            "title": "Example",
+            "ratingKey": "7",
+            "Guid": [{"id": "tmdb://550"}],
+        },
+    }
+
+    result = adapter.receive(json.dumps(payload), {"account_id": "42"})
+
+    assert result.event is not None
+    assert result.event.user == "max"
+    assert result.event.event_type == "playback.completed"

@@ -1,6 +1,8 @@
 *.txt
 !docs/
 !docs/plugin-request-spec.txt
+!docs/standard-webhook-spec.txt
+!docs/inbound-adapter-spec.txt
 plugins/*/app_credentials.json*
 plugins/douban/subject_cache.json*
 plugins/bangumi/archive/

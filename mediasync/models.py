@@ -23,6 +23,7 @@ class MediaEvent:
     season_number: int | None = None
     episode_number: int | None = None
     rating: float | None = None
+    requested_status: str | None = None
     occurred_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
     display_title: str = ""

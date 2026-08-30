@@ -5,15 +5,16 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from mediasync import admin_app, db
+from mediasync.inbound.registry import setting_key as inbound_setting_key
 from mediasync.synccore import plugin_loader
 
 
-def test_delivery_view_formats_media_and_three_state_plugin_results():
+def test_delivery_view_uses_normalized_media_and_three_state_plugin_results():
     delivery = {
         "id": 7,
         "request_body": '{"Metadata":{"type":"episode","grandparentTitle":"末日地堡","parentTitle":"第一季","title":"第二集"}}',
         "media_type": "episode",
-        "media_title": "末日地堡",
+        "media_title": "末日地堡第一季第二集",
         "result": '{"plugins":[{"service":"demo","name":"Demo","status":"ignored","content":"无需处理"}]}',
         "status": "success",
     }
@@ -54,11 +55,11 @@ def test_log_list_and_detail_render_normalized_statuses(tmp_path, monkeypatch):
             {
                 "event_key": "log-view",
                 "source": "plex",
-                "event_type": "media.rate",
-                "media_title": "末日地堡",
+                "event_type": "rating.changed",
+                "media_title": "末日地堡第一季",
                 "media_type": "season",
                 "media_ids": [],
-                "plex_user": "max",
+                "source_user": "max",
                 "request_body": payload,
             }
         )
@@ -106,10 +107,46 @@ def test_dashboard_discovers_builtin_plugins(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert "NeoDB 插件" in response.text
     assert "TMDB 插件" in response.text
+    assert "事件来源" in response.text
+    assert "标注插件" in response.text
+    assert 'action="/inbound-adapters/plex/settings"' in response.text
+    assert 'name="account_id"' in response.text
+    assert "更换用户" in response.text
     assert 'action="/plugins/neodb/enabled"' in response.text
     assert "断开" in response.text
     assert 'id="toast-root"' in response.text
     assert 'id="page-error"' not in response.text
+
+
+def test_plex_account_id_setting_uses_generic_inbound_adapter_form(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        db, "settings", SimpleNamespace(database_path=str(tmp_path / "mediasync.db"))
+    )
+    repository_plugins = Path(__file__).resolve().parents[1] / "plugins"
+    monkeypatch.setattr(
+        plugin_loader, "settings", SimpleNamespace(plugin_dir=str(repository_plugins))
+    )
+    plugin_loader._cache.clear()
+    monkeypatch.setattr(
+        admin_app, "settings", SimpleNamespace(admin_password="dev", log_limit=10)
+    )
+
+    with TestClient(admin_app.app) as client:
+        login = client.get("/login")
+        csrf = re.search(r'name="csrf" value="([^"]+)"', login.text).group(1)
+        client.post("/login", data={"password": "dev", "csrf": csrf})
+        response = client.post(
+            "/inbound-adapters/plex/settings",
+            data={"csrf": csrf, "account_id": " 12345678 "},
+            follow_redirects=True,
+        )
+
+    assert response.status_code == 200
+    assert "Plex 设置已保存" in response.text
+    assert 'class="credential-editor adapter-settings is-configured"' in response.text
+    assert db.get_setting(inbound_setting_key("plex", "account_id")) == "12345678"
 
 
 def test_plugin_switch_only_changes_dispatch_state(tmp_path, monkeypatch):

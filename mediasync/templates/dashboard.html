@@ -2,7 +2,7 @@
 {% block title %}后台 · MediaSync{% endblock %}
 {% block content %}
 <header>
-  <div><h1>MediaSync</h1><p class="muted">Plex 事件标准化与多服务同步</p></div>
+  <div><h1>MediaSync</h1><p class="muted">媒体事件标准化与多服务同步</p></div>
   <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">退出</button></form>
 </header>
 <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"
@@ -23,7 +23,36 @@
 </section>
 
 <section class="card plugins-card">
-  <h2>插件模块</h2>
+  <h2>事件来源</h2>
+  <p class="muted">事件源适配器负责验证和筛选上游请求，符合条件的事件才会进入 SyncCore。</p>
+  <div class="connections">
+  {% for item in inbound_adapters %}
+    <section class="plugin-card adapter-card">
+      <div class="plugin-heading"><h2>{{ item.manifest.name }}</h2></div>
+      <p class="muted">{{ item.manifest.description }}</p>
+      {% if item.manifest.settings %}
+      <form method="post" action="/inbound-adapters/{{ item.manifest.adapter_id }}/settings" class="credential-editor adapter-settings{% if item.settings_configured and edit_adapter != item.manifest.adapter_id %} is-configured{% endif %}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="configured-summary">
+          {% for field in item.manifest.settings %}<p><span class="dot ok"></span>{{ field.label }} 已配置</p>{% endfor %}
+        </div>
+        <div class="credential-fields">
+          {% for field in item.manifest.settings %}
+            <label>{{ field.label }}<input name="{{ field.key }}" type="{% if field.secret %}password{% else %}text{% endif %}" {% if field.required %}required{% endif %} autocomplete="off" {% if not field.secret %}value="{{ item['values'].get(field.key, '') }}"{% endif %} placeholder="{{ field.placeholder }}"></label>
+            {% if field.help_text %}<p class="hint">{{ field.help_text }}</p>{% endif %}
+          {% endfor %}
+        </div>
+        <button type="submit" class="save-credential">保存</button>
+        <button type="button" class="change-credential">更换用户</button>
+      </form>
+      {% endif %}
+    </section>
+  {% endfor %}
+  </div>
+</section>
+
+<section class="card plugins-card">
+  <h2>标注插件</h2>
   <p class="muted">验证与保存只检查模块是否可用；右上角开关决定 SyncCore 是否向该模块分发信息。</p>
   {% if plugin_problems %}
     {% for problem in plugin_problems %}<p class="alert error">{{ problem.filename }}：{{ problem.message }}</p>{% endfor %}
@@ -45,8 +74,24 @@
       </div>
       <p class="muted">{{ item.manifest.description }}</p>
 
+      <p class="plugin-connection-status">
       {% if item.identity %}
-        <p><span class="dot {% if item.identity.invalid %}bad{% else %}ok{% endif %}"></span>{{ item.identity.display_name or item.identity.username or item.identity.name or item.identity.handle or item.manifest.name ~ " 用户" }}</p>
+        <span class="dot {% if item.identity.invalid %}bad{% else %}ok{% endif %}"></span><span class="connection-label">{{ item.identity.display_name or item.identity.username or item.identity.name or item.identity.handle or item.manifest.name ~ " 用户" }}</span>
+      {% elif item.configured %}
+        <span class="dot"></span><span class="connection-label">已配置，尚未检查连接</span>
+      {% else %}
+        <span class="dot"></span><span class="connection-label">尚未连接账号</span>
+      {% endif %}
+      </p>
+
+      {% if item.identity_check_available and item.configured %}
+        <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/check" class="plugin-check-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button type="submit" class="ghost">检查连接</button>
+        </form>
+      {% endif %}
+
+      {% if item.configured %}
         <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/disconnect" class="account-disconnect-form">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <button class="danger" type="submit">断开 {{ item.manifest.name }} 连接</button>
@@ -117,6 +162,15 @@
   }
 
   function replacementFor(form, documentFromResponse) {
+    const adapterCard = form.closest('.adapter-card');
+    if (adapterCard) {
+      const action = form.getAttribute('action');
+      const adapterId = action.match(/^\/inbound-adapters\/([^/]+)\//)?.[1];
+      const nextForm = adapterId && documentFromResponse.querySelector(
+        `.adapter-card form[action^="/inbound-adapters/${adapterId}/"]`
+      );
+      return nextForm ? [adapterCard, nextForm.closest('.adapter-card')] : null;
+    }
     const pluginCard = form.closest('.plugin-card');
     if (pluginCard) {
       const action = form.getAttribute('action');
@@ -152,6 +206,58 @@
     }
   }
 
+  async function togglePlugin(form) {
+    const checkbox = form.querySelector('input[type="checkbox"]');
+    const state = form.querySelector('.switch-state');
+    form.classList.add('is-submitting');
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST',
+        body: new FormData(form),
+        credentials: 'same-origin',
+        headers: { 'X-MediaSync-Request': 'json' },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || result.message || '操作失败');
+      checkbox.checked = result.enabled;
+      state.textContent = result.enabled ? '启用' : '断开';
+      showToast(result.message);
+    } catch (error) {
+      checkbox.checked = !checkbox.checked;
+      showToast(error.message || '网络异常，请稍后重试', true);
+    } finally {
+      form.classList.remove('is-submitting');
+    }
+  }
+
+  async function checkPlugin(form) {
+    const card = form.closest('.plugin-card');
+    const button = form.querySelector('button');
+    const status = card.querySelector('.plugin-connection-status');
+    const dot = status.querySelector('.dot');
+    const label = status.querySelector('.connection-label');
+    button.disabled = true;
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST',
+        body: new FormData(form),
+        credentials: 'same-origin',
+      });
+      const result = await response.json();
+      dot.classList.toggle('ok', response.ok && !result.invalid);
+      dot.classList.toggle('bad', !response.ok || result.invalid);
+      label.textContent = result.label || result.message || '检查失败';
+      showToast(result.message, !response.ok || result.invalid);
+    } catch (error) {
+      dot.classList.remove('ok');
+      dot.classList.add('bad');
+      label.textContent = '连接检查失败';
+      showToast('网络异常，请稍后重试', true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function bindDashboardActions() {
     document.querySelectorAll('.change-credential:not([data-bound])').forEach((button) => {
       button.dataset.bound = '1';
@@ -181,7 +287,15 @@
 
     document.querySelectorAll('.plugin-toggle-form:not([data-bound])').forEach((form) => {
       form.dataset.bound = '1';
-      form.querySelector('input[type="checkbox"]').addEventListener('change', () => submitInPage(form));
+      form.querySelector('input[type="checkbox"]').addEventListener('change', () => togglePlugin(form));
+    });
+
+    document.querySelectorAll('.plugin-check-form:not([data-bound])').forEach((form) => {
+      form.dataset.bound = '1';
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        checkPlugin(form);
+      });
     });
   }
 
@@ -189,7 +303,7 @@
   showToast(toastRoot.dataset.error, true);
   showToast(toastRoot.dataset.notice);
   const cleanUrl = new URL(window.location.href);
-  ['notice', 'error', 'edit'].forEach((key) => cleanUrl.searchParams.delete(key));
+  ['notice', 'error', 'edit', 'edit_adapter'].forEach((key) => cleanUrl.searchParams.delete(key));
   window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
 </script>
 {% endblock %}
