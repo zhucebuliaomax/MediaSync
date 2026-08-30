@@ -10,7 +10,7 @@ from plugins.neodb import plugin as neodb_module
 from plugins.neodb.plugin import NeoDBPlugin
 
 
-def request(status="progress", rating=None):
+def request(status="progress", rating=None, source_type="episode", season=1):
     return AnnotationRequest(
         schema_version="1.0",
         event_key="key",
@@ -18,7 +18,13 @@ def request(status="progress", rating=None):
         source_event="media.scrobble",
         user="u",
         occurred_at=datetime.now(timezone.utc),
-        media=StandardMedia("show", 123, "Show"),
+        media=StandardMedia(
+            "show",
+            123,
+            "Show",
+            source_media_type=source_type,
+            season_number=season,
+        ),
         status=status,
         rating=rating,
     )
@@ -59,6 +65,7 @@ async def test_mark_progress_preserves_existing_fields():
     async def fake_request(token, method, path, **kwargs):
         nonlocal seen_mark
         if path == "/api/catalog/fetch":
+            assert kwargs["params"]["url"] == "https://www.themoviedb.org/tv/123/season/1"
             return response(200, method, path, {"uuid": "item-1"})
         if method == "GET":
             return response(
@@ -71,7 +78,7 @@ async def test_mark_progress_preserves_existing_fields():
     plugin._request = fake_request
     result = await plugin.mark(request(), PluginContext("neodb", {"token": "t"}, {}))
 
-    assert result.success
+    assert result.status == "success"
     assert seen_mark["shelf_type"] == "progress"
     assert seen_mark["rating_grade"] == 8
     assert seen_mark["comment_text"] == "好"
@@ -102,15 +109,43 @@ async def test_complete_never_downgrades_but_rating_can_change():
 
     plugin._request = fake_request
     result = await plugin.mark(
-        request(rating=9), PluginContext("neodb", {"token": "t"}, {})
+        request(status=None, rating=9, source_type="season"),
+        PluginContext("neodb", {"token": "t"}, {}),
     )
 
-    assert result.success
+    assert result.status == "success"
     assert seen_mark["shelf_type"] == "complete"
     assert seen_mark["rating_grade"] == 9
     assert seen_mark["visibility"] == 1
     assert seen_mark["comment_text"] == "保留"
     assert seen_mark["tags"] == ["原标签"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source_type", "status", "rating", "message"),
+    [
+        ("show", None, 8, "整剧"),
+        ("show", "complete", None, "整剧"),
+        ("episode", None, 8, "单集评分"),
+    ],
+)
+async def test_unsupported_tv_scopes_are_ignored_without_requests(
+    source_type, status, rating, message
+):
+    plugin = NeoDBPlugin()
+
+    async def unexpected_request(*args, **kwargs):
+        raise AssertionError("不支持的层级不应请求 NeoDB")
+
+    plugin._request = unexpected_request
+    result = await plugin.mark(
+        request(status=status, rating=rating, source_type=source_type),
+        PluginContext("neodb", {"token": "t"}, {}),
+    )
+
+    assert result.status == "ignored"
+    assert message in result.content
 
 
 @pytest.mark.asyncio
@@ -133,5 +168,5 @@ async def test_complete_scrobble_is_not_written_again():
     plugin._request = fake_request
     result = await plugin.mark(request(), PluginContext("neodb", {"token": "t"}, {}))
 
-    assert result.success
+    assert result.status == "ignored"
     assert posts == 0

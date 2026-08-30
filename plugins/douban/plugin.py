@@ -344,14 +344,14 @@ class DoubanPlugin:
         self, request: AnnotationRequest, context: PluginContext
     ) -> MarkerResult:
         if request.schema_version.split(".", 1)[0] != "1":
-            return MarkerResult("douban", False, "不兼容的 AnnotationRequest 版本")
+            return MarkerResult("douban", "failed", "不兼容的 AnnotationRequest 版本")
 
         external_imdb_id = imdb_id(request)
         source_type = request.media.source_media_type
         season = request.media.season_number
         if source_type == "season":
             if season is None:
-                return MarkerResult("douban", False, "单季评分缺少季号")
+                return MarkerResult("douban", "failed", "单季评分缺少季号")
             resolver_key = f"tmdb:{request.media.tmdb_id}:season:{season}"
             resolver_lookup = f"{request.media.title} Season {season}"
             matched_id = resolver_key
@@ -359,12 +359,12 @@ class DoubanPlugin:
             if not external_imdb_id:
                 return MarkerResult(
                     "douban",
-                    True,
+                    "ignored",
                     "该 webhook 未触发豆瓣操作：SyncCore 未提供 IMDb 编号",
                 )
             if not IMDB_RE.fullmatch(external_imdb_id):
                 return MarkerResult(
-                    "douban", False, "SyncCore 提供的 IMDb 编号格式无效"
+                    "douban", "failed", "SyncCore 提供的 IMDb 编号格式无效"
                 )
             resolver_key = external_imdb_id.lower()
             resolver_lookup = None
@@ -403,7 +403,7 @@ class DoubanPlugin:
                 ):
                     return MarkerResult(
                         "douban",
-                        True,
+                        "ignored",
                         f"状态和评分无需更新（{matched_id}）",
                         subject_id,
                     )
@@ -422,12 +422,12 @@ class DoubanPlugin:
                 actions.append("清除评分" if converted == 0 else f"评分 {converted} 星")
             return MarkerResult(
                 "douban",
-                True,
+                "success",
                 f"已更新{'，'.join(actions)}（{matched_id}）",
                 subject_id,
             )
         except Exception as exc:
-            return MarkerResult("douban", False, str(exc))
+            return MarkerResult("douban", "failed", str(exc))
 
 
 plugin = DoubanPlugin()

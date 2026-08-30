@@ -32,7 +32,7 @@ class NeoDBPlugin:
         plugin_api_version=PLUGIN_API_VERSION,
         plugin_id="neodb",
         name="NeoDB",
-        description="可标记想看、在看、看过和评分（不支持单集评分）。",
+        description="电影按作品、电视剧按季标记状态和评分（不支持单集或整剧评分）。",
         capabilities=frozenset({"wishlist", "progress", "complete", "rating"}),
         settings=(
             SettingField(
@@ -206,6 +206,12 @@ class NeoDBPlugin:
     async def find_item(self, token: str, request: AnnotationRequest) -> tuple[str, str]:
         kind = "movie" if request.media.media_type == "movie" else "tv"
         url = f"https://www.themoviedb.org/{kind}/{request.media.tmdb_id}"
+        source_type = request.media.source_media_type or request.media.media_type
+        if request.media.media_type == "show" and source_type in ("season", "episode"):
+            season = request.media.season_number
+            if season is None:
+                raise RuntimeError("按季匹配 NeoDB 条目时缺少季号")
+            url += f"/season/{season}"
         response = await self._request(
             token, "GET", "/api/catalog/fetch", params={"url": url}, follow_redirects=False
         )
@@ -214,14 +220,22 @@ class NeoDBPlugin:
         item_uuid = self._uuid(response.json())
         if not item_uuid:
             raise RuntimeError("NeoDB 条目尚未抓取完成，请稍后由 Plex 重试")
-        return item_uuid, f"tmdb:{request.media.tmdb_id}"
+        matched_id = f"tmdb:{request.media.tmdb_id}"
+        if request.media.media_type == "show" and source_type in ("season", "episode"):
+            matched_id += f":season:{request.media.season_number}"
+        return item_uuid, matched_id
 
     async def mark(
         self, request: AnnotationRequest, context: PluginContext
     ) -> MarkerResult:
         token = context.get("token")
         if not token:
-            return MarkerResult("neodb", False, "模块已启用但尚未登录")
+            return MarkerResult("neodb", "failed", "模块已启用但尚未登录")
+        source_type = request.media.source_media_type or request.media.media_type
+        if request.media.media_type == "show" and source_type == "show":
+            return MarkerResult("neodb", "ignored", "NeoDB 不支持整剧状态或评分")
+        if source_type == "episode" and request.rating is not None:
+            return MarkerResult("neodb", "ignored", "NeoDB 不支持单集评分")
         desired_status = request.status
         try:
             item_uuid, matched_id = await self.find_item(token, request)
@@ -256,7 +270,7 @@ class NeoDBPlugin:
             if not status_changed and not rating_changed:
                 return MarkerResult(
                     "neodb",
-                    True,
+                    "ignored",
                     f"状态和评分无需更新（{matched_id}）",
                     item_uuid,
                 )
@@ -275,10 +289,10 @@ class NeoDBPlugin:
             if request.rating is not None:
                 parts.append("清除评分" if target_rating == 0 else f"评分 {target_rating}")
             return MarkerResult(
-                "neodb", True, f"已更新{'，'.join(parts)}（{matched_id}）", item_uuid
+                "neodb", "success", f"已更新{'，'.join(parts)}（{matched_id}）", item_uuid
             )
         except Exception as exc:
-            return MarkerResult("neodb", False, str(exc))
+            return MarkerResult("neodb", "failed", str(exc))
 
 
 plugin = NeoDBPlugin()

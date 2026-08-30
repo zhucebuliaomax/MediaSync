@@ -71,8 +71,8 @@ async def test_empty_imdb_is_logged_as_no_operation():
         PluginContext("douban", {"cookie": COOKIE, "api_key": API_KEY}, {}),
     )
 
-    assert result.success
-    assert "未提供 IMDb 编号" in result.message
+    assert result.status == "ignored"
+    assert "未提供 IMDb 编号" in result.content
 
 
 @pytest.mark.asyncio
@@ -108,7 +108,7 @@ async def test_complete_does_not_downgrade_and_rating_preserves_other_fields():
         PluginContext("douban", {"cookie": COOKIE, "api_key": API_KEY}, {}),
     )
 
-    assert result.success
+    assert result.status == "success"
     assert result.item_uuid == "1857662"
     assert seen_payload == {
         "ck": "Ab12",
@@ -170,7 +170,7 @@ async def test_season_rating_resolves_and_marks_the_independent_douban_season():
         PluginContext("douban", {"cookie": COOKIE, "api_key": API_KEY}, {}),
     )
 
-    assert result.success
+    assert result.status == "success"
     assert result.item_uuid == "35468745"
     assert seen["resolver"] == (
         "tmdb:125988:season:1",

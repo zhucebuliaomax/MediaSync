@@ -7,3 +7,7 @@ __pycache__
 .pytest_cache
 *.pyc
 plugins/*/app_credentials.json*
+plugins/bangumi/archive/
+plugins/bangumi/archive_state.json*
+plugins/bangumi/*.sqlite3*
+plugins/bangumi/dump-*/

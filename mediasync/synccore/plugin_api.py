@@ -6,7 +6,7 @@ from typing import Mapping, Protocol
 from mediasync.models import AnnotationRequest, MarkerResult
 
 
-PLUGIN_API_VERSION = "1"
+PLUGIN_API_VERSION = "2"
 
 
 @dataclass(frozen=True)

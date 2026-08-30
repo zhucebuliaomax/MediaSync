@@ -9,5 +9,17 @@
 </head>
 <body>
   <main>{% block content %}{% endblock %}</main>
+  <script>
+    document.querySelectorAll('.smart-back').forEach((link) => {
+      link.addEventListener('click', (event) => {
+        if (!document.referrer) return;
+        const previous = new URL(document.referrer);
+        if (previous.origin === location.origin && previous.pathname === link.dataset.backPath) {
+          event.preventDefault();
+          history.back();
+        }
+      });
+    });
+  </script>
 </body>
 </html>

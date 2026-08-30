@@ -8,6 +8,79 @@ from mediasync import admin_app, db
 from mediasync.synccore import plugin_loader
 
 
+def test_delivery_view_formats_media_and_three_state_plugin_results():
+    delivery = {
+        "id": 7,
+        "request_body": '{"Metadata":{"type":"episode","grandparentTitle":"末日地堡","parentTitle":"第一季","title":"第二集"}}',
+        "media_type": "episode",
+        "media_title": "末日地堡",
+        "result": '{"plugins":[{"service":"demo","name":"Demo","status":"ignored","content":"无需处理"}]}',
+        "status": "success",
+    }
+    plugin = SimpleNamespace(
+        manifest=SimpleNamespace(plugin_id="demo", name="Demo 插件")
+    )
+
+    view = admin_app._delivery_view(delivery, [plugin])
+
+    assert view["media_title"] == "末日地堡第一季第二集"
+    assert view["event_status_label"] == "成功"
+    assert view["plugins"][0]["status"] == "ignored"
+    assert view["plugins"][0]["status_label"] == "忽略"
+
+
+def test_log_list_and_detail_render_normalized_statuses(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        db, "settings", SimpleNamespace(database_path=str(tmp_path / "mediasync.db"))
+    )
+    repository_plugins = Path(__file__).resolve().parents[1] / "plugins"
+    monkeypatch.setattr(
+        plugin_loader, "settings", SimpleNamespace(plugin_dir=str(repository_plugins))
+    )
+    plugin_loader._cache.clear()
+    monkeypatch.setattr(
+        admin_app, "settings", SimpleNamespace(admin_password="dev", log_limit=10)
+    )
+    payload = (
+        '{"event":"media.rate","Account":{"title":"max"},"Metadata":'
+        '{"type":"season","parentTitle":"末日地堡","title":"第一季"}}'
+    )
+
+    with TestClient(admin_app.app) as client:
+        login = client.get("/login")
+        csrf = re.search(r'name="csrf" value="([^"]+)"', login.text).group(1)
+        client.post("/login", data={"password": "dev", "csrf": csrf})
+        delivery_id, _ = db.begin_delivery(
+            {
+                "event_key": "log-view",
+                "source": "plex",
+                "event_type": "media.rate",
+                "media_title": "末日地堡",
+                "media_type": "season",
+                "media_ids": [],
+                "plex_user": "max",
+                "request_body": payload,
+            }
+        )
+        db.finish_delivery(
+            delivery_id,
+            "success",
+            '{"plugins":[{"service":"neodb","status":"ignored","content":"不支持"}]}',
+        )
+        listing = client.get("/logs")
+        detail = client.get(f"/logs/{delivery_id}?from=logs")
+
+    assert "事件状态" in listing.text
+    assert "插件状态" in listing.text
+    assert "编号</th>" not in listing.text
+    assert "末日地堡第一季" in listing.text
+    assert 'class="dot plugin-result ignored"' in listing.text
+    assert f"Webhook #{delivery_id} 末日地堡第一季" in detail.text
+    assert "NeoDB：忽略" in detail.text
+    assert "<details class=\"request-details\">" in detail.text
+    assert "<details class=\"request-details\" open>" not in detail.text
+
+
 def test_dashboard_discovers_builtin_plugins(tmp_path, monkeypatch):
     monkeypatch.setattr(
         db, "settings", SimpleNamespace(database_path=str(tmp_path / "mediasync.db"))

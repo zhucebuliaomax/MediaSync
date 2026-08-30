@@ -3,6 +3,10 @@
 !docs/plugin-request-spec.txt
 plugins/*/app_credentials.json*
 plugins/douban/subject_cache.json*
+plugins/bangumi/archive/
+plugins/bangumi/archive_state.json*
+plugins/bangumi/*.sqlite3*
+plugins/bangumi/dump-*/
 __pycache__/
 *.py[cod]
 .pytest_cache/

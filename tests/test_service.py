@@ -95,6 +95,11 @@ async def test_process_policy_contains_empty_imdb_id(monkeypatch):
     assert policy["imdb_id"] == ""
 
 
+def test_marker_result_requires_normalized_status():
+    with pytest.raises(ValueError):
+        service.MarkerResult("demo", True, "legacy")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("source_type", "season", "episode"),
@@ -155,7 +160,7 @@ async def test_all_show_rating_scopes_are_output_to_plugins(
 
         async def mark(self, request, context):
             marked.append(request)
-            return service.MarkerResult("capture", True, "ok")
+            return service.MarkerResult("capture", "success", "ok")
 
     monkeypatch.setattr(service, "TMDBClient", FakeTMDBClient)
     monkeypatch.setattr(service, "discover", lambda: ([Plugin()], []))

@@ -67,7 +67,7 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
             "event_key": event.idempotency_key,
             "source": event.source,
             "event_type": event.event_type,
-            "media_title": event.title,
+            "media_title": event.display_title or event.title,
             "media_type": event.media_type,
             "media_ids": [f"{item.provider}:{item.value}" for item in event.external_ids],
             "plex_user": event.user,
@@ -119,17 +119,50 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
         item.value for item in request.media.external_ids if item.provider == "imdb"
     )
     results: list[MarkerResult] = []
+    plugin_logs: list[dict[str, object]] = []
     plugins, plugin_problems = discover()
     for plugin in plugins:
         manifest = plugin.manifest
+        plugin_name = getattr(manifest, "name", manifest.plugin_id)
         if not is_enabled(manifest.plugin_id):
+            plugin_logs.append(
+                {
+                    "service": manifest.plugin_id,
+                    "name": plugin_name,
+                    "status": None,
+                    "content": "插件未启用",
+                }
+            )
             continue
         if not (manifest.capabilities & request.capabilities()):
+            plugin_logs.append(
+                {
+                    "service": manifest.plugin_id,
+                    "name": plugin_name,
+                    "status": None,
+                    "content": "插件不支持该动作",
+                }
+            )
             continue
         try:
-            results.append(await plugin.mark(request, context_for(plugin)))
+            result = await plugin.mark(request, context_for(plugin))
+            if result.service != manifest.plugin_id:
+                raise RuntimeError(
+                    f"插件返回的 service={result.service!r} 与 plugin_id 不一致"
+                )
+            results.append(result)
         except Exception as exc:
-            results.append(MarkerResult(manifest.plugin_id, False, f"插件异常：{exc}"))
+            results.append(MarkerResult(manifest.plugin_id, "failed", f"插件异常：{exc}"))
+        result = results[-1]
+        plugin_logs.append(
+            {
+                "service": result.service,
+                "name": plugin_name,
+                "status": result.status,
+                "content": result.content,
+                "item_uuid": result.item_uuid,
+            }
+        )
 
     policy = {
         "schema_version": request.schema_version,
@@ -148,29 +181,35 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
             {
                 "policy": policy,
                 "message": "没有已启用且支持该动作的标注插件，仅记录日志",
+                "plugins": plugin_logs,
                 "plugin_problems": [problem.__dict__ for problem in plugin_problems],
             },
             ensure_ascii=False,
+            default=str,
         )
         db.finish_delivery(delivery_id, "logged", rendered)
         return True, "已解析并记录；没有插件处理该动作"
 
-    success = all(result.success for result in results)
+    success = all(result.status != "failed" for result in results)
     rendered = json.dumps(
         {
             "policy": policy,
             "results": [
                 {
                     "service": result.service,
-                    "success": result.success,
-                    "message": result.message,
+                    "status": result.status,
+                    "content": result.content,
                     "item_uuid": result.item_uuid,
                 }
                 for result in results
             ],
+            "plugins": plugin_logs,
             "plugin_problems": [problem.__dict__ for problem in plugin_problems],
         },
         ensure_ascii=False,
+        default=str,
     )
     db.finish_delivery(delivery_id, "success" if success else "failed", rendered)
-    return success, "；".join(f"{item.service}: {item.message}" for item in results)
+    return success, "；".join(
+        f"{item.service}: {item.status}, {item.content}" for item in results
+    )

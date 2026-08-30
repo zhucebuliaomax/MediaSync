@@ -112,7 +112,7 @@ class TMDBPlugin:
     ) -> MarkerResult:
         session_id = context.get("session_id")
         if not session_id:
-            return MarkerResult("tmdb", False, "模块已启用但尚未登录")
+            return MarkerResult("tmdb", "failed", "模块已启用但尚未登录")
         try:
             actions: list[str] = []
             if request.status == "wishlist":
@@ -138,7 +138,7 @@ class TMDBPlugin:
                 source_type = request.media.source_media_type
                 if source_type == "season":
                     return MarkerResult(
-                        "tmdb", True, "TMDB 不支持单季评分，已忽略"
+                        "tmdb", "ignored", "TMDB 不支持单季评分"
                     )
                 if source_type == "episode":
                     season = request.media.season_number
@@ -170,9 +170,11 @@ class TMDBPlugin:
                     if request.rating <= 0
                     else f"评分已更新为 {request.rating:g}"
                 )
-            return MarkerResult("tmdb", True, "，".join(actions) or "无需处理")
+            return MarkerResult(
+                "tmdb", "success" if actions else "ignored", "，".join(actions) or "无需处理"
+            )
         except Exception as exc:
-            return MarkerResult("tmdb", False, str(exc))
+            return MarkerResult("tmdb", "failed", str(exc))
 
 
 plugin = TMDBPlugin()

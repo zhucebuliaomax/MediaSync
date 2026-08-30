@@ -16,6 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from mediasync import db
 from mediasync.config import settings
+from mediasync.inbound.plex import display_title
 from mediasync.synccore.plugin_loader import (
     context_for,
     discover,
@@ -45,6 +46,116 @@ app.add_middleware(
 )
 app.mount("/static", StaticFiles(directory="mediasync/static"), name="static")
 templates = Jinja2Templates(directory="mediasync/templates")
+
+
+EVENT_STATUS_LABELS = {
+    "processing": "处理中",
+    "success": "成功",
+    "logged": "已记录",
+    "ignored": "忽略",
+    "failed": "失败",
+}
+PLUGIN_STATUS_LABELS = {
+    "success": "成功",
+    "ignored": "忽略",
+    "failed": "失败",
+    None: "未生效",
+}
+
+
+def _pretty_content(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, indent=2, default=str)
+
+
+def _parse_json(value: Any) -> Any:
+    parsed = value
+    for _ in range(2):
+        if not isinstance(parsed, str):
+            break
+        try:
+            parsed = json.loads(parsed)
+        except (TypeError, ValueError):
+            break
+    return parsed
+
+
+def _delivery_view(delivery: Any, plugins: list[Any]) -> dict[str, Any]:
+    view = dict(delivery)
+    request_data = _parse_json(delivery["request_body"])
+    if isinstance(request_data, dict):
+        metadata = request_data.get("Metadata")
+        if isinstance(metadata, dict):
+            media_type = str(metadata.get("type") or delivery["media_type"])
+            view["media_title"] = display_title(
+                metadata, media_type, str(delivery["media_title"])
+            )
+
+    result_data = _parse_json(delivery["result"])
+    entries: list[dict[str, Any]] = []
+    if isinstance(result_data, dict):
+        raw_entries = result_data.get("plugins") or result_data.get("results") or []
+        if isinstance(raw_entries, list):
+            for raw in raw_entries:
+                if not isinstance(raw, dict) or not raw.get("service"):
+                    continue
+                status = raw.get("status")
+                if status not in PLUGIN_STATUS_LABELS:
+                    legacy_success = raw.get("success")
+                    status = (
+                        "success" if legacy_success is True
+                        else "failed" if legacy_success is False
+                        else None
+                    )
+                entries.append(
+                    {
+                        "service": str(raw["service"]),
+                        "name": str(raw.get("name") or raw["service"]),
+                        "status": status,
+                        "status_label": PLUGIN_STATUS_LABELS[status],
+                        "content": _pretty_content(
+                            raw.get("content", raw.get("message", ""))
+                        ),
+                    }
+                )
+
+    by_service = {entry["service"]: entry for entry in entries}
+    ordered: list[dict[str, Any]] = []
+    known: set[str] = set()
+    for plugin in plugins:
+        manifest = plugin.manifest
+        known.add(manifest.plugin_id)
+        entry = by_service.get(manifest.plugin_id)
+        if entry is None:
+            entry = {
+                "service": manifest.plugin_id,
+                "name": manifest.name,
+                "status": None,
+                "status_label": PLUGIN_STATUS_LABELS[None],
+                "content": "本次事件未分发到该插件",
+            }
+        else:
+            entry["name"] = manifest.name
+        ordered.append(entry)
+    ordered.extend(entry for entry in entries if entry["service"] not in known)
+    view["plugins"] = ordered
+    view["event_status_label"] = EVENT_STATUS_LABELS.get(
+        delivery["status"], str(delivery["status"])
+    )
+    if isinstance(result_data, dict):
+        view["event_content"] = str(result_data.get("message") or "")
+    else:
+        view["event_content"] = str(delivery["result"] or "")
+    return view
+
+
+def _delivery_views(deliveries: list[Any], plugins: list[Any]) -> list[dict[str, Any]]:
+    return [_delivery_view(delivery, plugins) for delivery in deliveries]
+
+
+def _formatted_request_body(raw: str) -> str:
+    return json.dumps(_parse_json(raw), ensure_ascii=False, indent=2, default=str)
 
 
 def authenticated(request: Request) -> bool:
@@ -154,7 +265,8 @@ async def dashboard(request: Request):
             "tmdb_api_configured": bool(db.get_setting("tmdb_api_token")),
             "plugins": plugin_views,
             "plugin_problems": plugin_problems,
-            "deliveries": db.recent_deliveries(5),
+            "deliveries": _delivery_views(db.recent_deliveries(5), plugins),
+            "log_source": "dashboard",
             "notice": request.query_params.get("notice"),
             "error": request.query_params.get("error"),
             "edit": request.query_params.get("edit"),
@@ -187,25 +299,25 @@ async def log_detail(request: Request, delivery_id: int):
     delivery = db.delivery_by_id(delivery_id)
     if not delivery:
         raise HTTPException(status_code=404, detail="日志不存在")
-    try:
-        request_body = json.dumps(
-            json.loads(delivery["request_body"]), ensure_ascii=False, indent=2
-        )
-    except (TypeError, ValueError):
-        request_body = delivery["request_body"]
+    plugins, _ = discover()
+    delivery_view = _delivery_view(delivery, plugins)
+    request_body = _formatted_request_body(delivery["request_body"])
     return templates.TemplateResponse(request, "log_detail.html", {
-        "delivery": delivery,
+        "delivery": delivery_view,
         "request_body": request_body,
         "csrf": csrf_token(request),
+        "log_source": request.query_params.get("from"),
     })
 
 
 @app.get("/logs", response_class=HTMLResponse)
 async def logs(request: Request):
     require_auth(request)
+    plugins, _ = discover()
     return templates.TemplateResponse(request, "logs.html", {
-        "deliveries": db.recent_deliveries(100),
+        "deliveries": _delivery_views(db.recent_deliveries(100), plugins),
         "csrf": csrf_token(request),
+        "log_source": "logs",
     })
 
 

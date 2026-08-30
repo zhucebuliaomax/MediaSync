@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 
 @dataclass(frozen=True)
@@ -25,14 +25,21 @@ class MediaEvent:
     rating: float | None = None
     occurred_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
+    display_title: str = ""
 
 
 @dataclass(frozen=True)
 class MarkerResult:
     service: str
-    success: bool
-    message: str
+    status: Literal["success", "ignored", "failed"]
+    content: Any
     item_uuid: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in {"success", "ignored", "failed"}:
+            raise ValueError(
+                "MarkerResult.status 必须是 success、ignored 或 failed"
+            )
 
 
 @dataclass(frozen=True)

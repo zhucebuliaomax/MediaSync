@@ -1,8 +1,13 @@
 <div class="table-wrap"><table>
-  <thead><tr><th>时间</th><th>事件</th><th>媒体</th><th>编号</th><th>状态</th><th></th></tr></thead>
+  <thead><tr><th>时间</th><th>事件</th><th>媒体</th><th>事件状态</th><th>插件状态</th><th></th></tr></thead>
   <tbody>
   {% for row in deliveries %}
-    <tr><td>{{ row.received_at[:19].replace('T',' ') }}</td><td>{{ row.event_type }}</td><td>{{ row.media_title }}</td><td><code>{{ row.media_ids }}</code></td><td><span class="status {{ row.status }}">{{ row.status }}</span></td><td><a href="/logs/{{ row.id }}">详情</a></td></tr>
+    <tr>
+      <td>{{ row.received_at[:19].replace('T',' ') }}</td><td>{{ row.event_type }}</td><td>{{ row.media_title }}</td>
+      <td><span class="status {{ row.status }}">{{ row.event_status_label }}</span></td>
+      <td><span class="plugin-status-dots" aria-label="插件状态">{% for plugin in row.plugins %}<span class="dot plugin-result {{ plugin.status or 'inactive' }}" title="{{ plugin.name }}：{{ plugin.status_label }}" aria-label="{{ plugin.name }}：{{ plugin.status_label }}"></span>{% endfor %}</span></td>
+      <td><a href="/logs/{{ row.id }}?from={{ log_source }}">详情</a></td>
+    </tr>
   {% else %}<tr><td colspan="6" class="muted">尚未收到 webhook</td></tr>{% endfor %}
   </tbody>
 </table></div>

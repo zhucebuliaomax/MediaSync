@@ -123,7 +123,7 @@ async def test_tmdb_rates_whole_show():
         PluginContext("tmdb", {"session_id": "session"}, {"tmdb_api_token": "api"}),
     )
 
-    assert result.success
+    assert result.status == "success"
     assert seen[1] == "/3/tv/100/rating"
     assert seen[2]["params"]["session_id"] == "session"
 
@@ -163,7 +163,7 @@ async def test_tmdb_rates_episode_at_episode_scope():
         PluginContext("tmdb", {"session_id": "session"}, {"tmdb_api_token": "api"}),
     )
 
-    assert result.success
+    assert result.status == "success"
     assert seen[1] == "/3/tv/125988/season/1/episode/1/rating"
 
 
@@ -198,5 +198,5 @@ async def test_tmdb_ignores_season_rating():
         PluginContext("tmdb", {"session_id": "session"}, {"tmdb_api_token": "api"}),
     )
 
-    assert result.success
-    assert "不支持单季评分" in result.message
+    assert result.status == "ignored"
+    assert "不支持单季评分" in result.content

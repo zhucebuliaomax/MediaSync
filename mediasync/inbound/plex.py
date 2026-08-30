@@ -54,6 +54,26 @@ def _number(value: Any, cast: type[int] | type[float]) -> int | float | None:
         return None
 
 
+def display_title(metadata: dict[str, Any], media_type: str, fallback: str) -> str:
+    """Join Plex's own title fragments without reformatting season/episode labels."""
+    if media_type == "episode":
+        candidates = (
+            metadata.get("grandparentTitle"),
+            metadata.get("parentTitle"),
+            metadata.get("title"),
+        )
+    elif media_type == "season":
+        candidates = (metadata.get("parentTitle"), metadata.get("title"))
+    else:
+        candidates = (metadata.get("title"),)
+    parts: list[str] = []
+    for candidate in candidates:
+        value = str(candidate or "").strip()
+        if value and (not parts or value != parts[-1]):
+            parts.append(value)
+    return "".join(parts) or fallback
+
+
 def parse(payload_text: str) -> MediaEvent:
     try:
         payload = json.loads(payload_text)
@@ -105,4 +125,5 @@ def parse(payload_text: str) -> MediaEvent:
         rating=float(rating) if rating is not None else None,
         occurred_at=datetime.now(timezone.utc),
         raw=payload,
+        display_title=display_title(metadata, media_type, title),
     )

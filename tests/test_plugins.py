@@ -17,7 +17,7 @@ class Demo:
         capabilities=frozenset({{"complete"}}),
     )
     async def mark(self, request, context):
-        return MarkerResult("demo", True, "ok")
+        return MarkerResult("demo", "success", "ok")
 
 plugin = Demo()
 '''

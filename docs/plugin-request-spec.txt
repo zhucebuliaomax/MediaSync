@@ -1,229 +1,441 @@
-MediaSync SyncCore 标注插件接口规范
-版本：AnnotationRequest 1.0 / Plugin API 1
+MediaSync SyncCore 标注插件开发规范
+版本：AnnotationRequest 1.0 / Plugin API 2
 
-1. 作用范围
+适用范围
+========
 
-SyncCore 当前只接收 Plex webhook。核心负责解析 Plex POST、幂等、事件过滤，并使用
-TMDB API 将电影、剧集统一为 TMDB 条目。插件不解析 Plex payload，也不自行猜测剧集是否
-完结；插件只消费标准化的 AnnotationRequest，并实现想看、在看、看过、评分中的一部分或
-全部。
+本文档定义 SyncCore 出站标注插件的稳定接口、设计约束和验收要求。开发插件时还需要目标
+平台的官方 API、认证和媒体模型文档；平台侧的字段、端点及行为均以其官方文档为准，无需
+参考仓库中的其他插件实现。
 
-插件是受信任的本地 Python 代码，拥有与 MediaSync 进程相同的权限。只应安装来源可信的
-插件。
+文中的 CatalogService 是用于展示目录和代码结构的示例名称，不对应具体平台。示例只说明
+接口用法，不构成对目标平台 URL、字段名或响应结构的约定。
 
-2. 文件发现与热更新
 
-每个插件是 PLUGIN_DIR 下的一个独立目录，目录名必须与 plugin_id 相同，固定入口文件为
-plugin.py。例如：
+1. 系统边界
+===========
+
+SyncCore 负责接收上游事件、过滤和幂等，并把作品统一为 TMDB 电影或整部剧集。插件是出站
+适配器：只消费标准化的 AnnotationRequest，把请求翻译为目标标注平台支持的操作。
+
+插件必须：
+
+  - 使用 request.media.tmdb_id 或 request.media.external_ids 查找目标条目；
+  - 只声明并处理目标平台确实支持的状态或评分能力；
+  - 对不支持的层级、动作或无法唯一匹配的条目返回 ignored；
+  - 设置网络超时，返回可序列化且不包含凭据的结果；
+  - 尽量保证重试安全，避免将较高观看状态反向降级。
+
+插件不得：
+
+  - 解析或依赖上游平台的原始 webhook；
+  - 仅根据标题猜测唯一条目；
+  - 修改冻结的 AnnotationRequest；
+  - 把目标平台专有逻辑写回 SyncCore；
+  - 在日志、异常、MarkerResult 或 URL 中泄露 token、secret、授权码等凭据。
+
+插件是受信任的本地 Python 代码，与 MediaSync 进程权限相同，只应安装可信来源的插件。
+
+
+2. 交付物与目录结构
+===================
+
+每个插件位于 PLUGIN_DIR 下以 plugin_id 命名的独立目录，固定入口为 plugin.py：
 
   plugins/
-    neodb/
+    catalog_service/
       plugin.py
-      app_credentials.json
-    tmdb/
-      plugin.py
+      client.py          # 可选：HTTP 客户端
+      mapping.py         # 可选：字段和状态映射
 
-目录名以“_”开头时忽略。缺少 plugin.py、目录名与 plugin_id 不同或入口不合法时显示加载
-错误。插件可把自己的配置和运行数据放在自己的目录，避免不同插件的文件混在一起。
+入口必须导出名为 plugin 的实例，或无参数 create_plugin() 工厂。plugin_id 只能包含字母、
+数字和下划线，且必须与目录名完全一致。目录名以“_”开头时不会加载。
 
-默认 Docker Compose 将宿主机 ./plugins 映射到容器 /plugins，并允许插件写入自己的数据。
-插件目录中的任意 Python 源码变化后，刷新后台页面即可重新加载；webhook 到达时也会检查。
-重启容器同样会加载最新版本。加载失败不会阻止 SyncCore 或其他插件工作，错误会显示在
-后台，并写入相关 webhook 日志。
+插件可以拆分为多个 Python 文件；任意 Python 源码变化后，刷新后台或接收新事件时会重新
+加载。单个插件加载失败不会阻止核心或其他插件运行，错误会显示在后台并写入事件日志。
 
-3. 标准化请求
+插件可在自己的目录保存专属数据，但应优先使用 manifest.settings 和 credential_keys 管理
+配置。若确需落盘，应限制文件权限并加入 .gitignore 和 .dockerignore。新增第三方 Python
+依赖时，还必须更新项目镜像的 requirements。
 
-插件 mark() 收到 mediasync.models.AnnotationRequest 冻结 dataclass。等价 JSON 示例：
 
-{
-  "schema_version": "1.0",
-  "event_key": "plex:media.scrobble:42:...",
-  "source": "plex",
-  "source_event": "media.scrobble",
-  "user": "max",
-  "occurred_at": "2026-08-29T12:34:56+00:00",
-  "media": {
-    "media_type": "show",
-    "tmdb_id": 12345,
-    "title": "示例剧集",
-    "external_ids": [
-      {"provider": "imdb", "value": "tt1234567"},
-      {"provider": "tmdb", "value": "12345"}
-    ],
-    "source_media_type": "episode",
-    "season_number": 2,
-    "episode_number": 8,
-    "is_last_episode": false
-  },
-  "status": "progress",
-  "rating": null
-}
+3. AnnotationRequest 契约
+========================
 
-字段约定：
+mark() 收到 mediasync.models.AnnotationRequest 冻结 dataclass。以下 JSON 仅表示等价结构：
+
+  {
+    "schema_version": "1.0",
+    "event_key": "source:event:opaque-id",
+    "source": "media_server",
+    "source_event": "playback.completed",
+    "user": "example-user",
+    "occurred_at": "2026-01-15T12:34:56+00:00",
+    "media": {
+      "media_type": "show",
+      "tmdb_id": 12345,
+      "title": "示例作品",
+      "external_ids": [
+        {"provider": "imdb", "value": "tt1234567"},
+        {"provider": "tmdb", "value": "12345"}
+      ],
+      "source_media_type": "episode",
+      "season_number": 2,
+      "episode_number": 8,
+      "is_last_episode": false
+    },
+    "status": "progress",
+    "rating": null
+  }
+
+字段语义：
 
   schema_version
-    当前固定为“1.0”。插件应拒绝自己无法兼容的主版本。
+    当前为“1.0”。插件应明确接受的主版本，无法兼容时拒绝处理。
 
   event_key
-    SyncCore 的幂等键。相同 key 只分发一次，可用于插件自己的幂等记录。
+    核心幂等键。可作为目标请求的幂等键或本地去重键，但不能假定目标平台支持幂等头。
 
   source / source_event / user / occurred_at
-    原始事件来源、来源事件名、来源用户及带时区的发生时间。插件不应依赖 Plex raw POST。
+    来源标识、来源事件、来源用户和带时区的时间。用于审计或多账号映射，不是媒体 ID。
 
   media.media_type
-    标准作品类型，只会是“movie”或“show”。season 和 episode 会归一为所属 show。
+    标准作品类型，只会是 movie 或 show。season 和 episode 来源会归一到所属 show。
 
   media.tmdb_id
-    标准作品 TMDB 数字 ID。show 的 ID 是整部剧的 ID，不是单集 ID。
+    标准作品的 TMDB 数字 ID；show 的 ID 指整部剧，不是季度或单集。
 
   media.title
-    经 TMDB 补全后的作品标题；只用于显示，不应作为唯一匹配键。
+    补全后的显示标题。只能用于日志或候选校验，不能单独作为唯一匹配键。
 
   media.external_ids
-    标准化外部编号，元素为 ExternalId(provider, value)。固定同时包含 imdb、tmdb；若来源
-    未携带 IMDb 编号，imdb 的 value 为空字符串。tmdb 的 value 始终是 SyncCore 解析后的
-    标准作品 ID。
+    ExternalId(provider, value) 元组。当前包含 imdb 和 tmdb；value 可能为空。必须按 provider
+    名称读取，不能依赖元素顺序。
 
   media.source_media_type
-    来源媒体类型，当前可能为 movie、show、season、episode。
+    原始动作层级，当前可能是 movie、show、season 或 episode。
 
   media.season_number / episode_number / is_last_episode
-    单季与单集事件会携带适用的层级编号。is_last_episode 由 TMDB 正片季度（忽略第 0 季）
-    判断。
+    季、集上下文；不适用时为 None。is_last_episode 由核心判断，插件无需自行推断。
 
   status
-    null 或以下标准状态之一：
-      wishlist = 想看
-      progress = 在看
-      complete = 已看/看过
-      dropped  = 弃看（接口预留，当前 Plex 核心不会产生）
+    None 或以下值：
+
+      wishlist  想看
+      progress  在看
+      complete  已看/看过
+      dropped   弃看
+
+    None 表示不修改状态。保守合并顺序为 complete > progress > wishlist > 未标记。除非目标
+    平台官方语义明确要求，否则不得用低状态覆盖高状态。dropped 是独立意图，不能擅自等同
+    于 wishlist 或删除条目。
 
   rating
-    null 或 0 到 10 的数字。null 表示本次请求不修改评分；0 表示清除评分；正数表示覆盖
-    为新评分。插件若使用不同量表，负责自行换算和取整。
+    None 或 0 到 10 的数字。None 表示不修改评分；0 表示清除评分；正数表示覆盖评分。目标
+    量表不同时由插件换算并按目标规则取整。评分与状态独立，请求可只含一项或同时包含。
 
-当前 Plex 策略：电影 scrobble => complete；普通剧集 scrobble => progress；TMDB 判断为
-最后一集 => complete；所有 rate => status=null 且携带 rating。评分与观看状态完全独立，
-评分层级通过 source_media_type 与季/集编号保留，由各插件按服务能力决定如何处理。
-例如豆瓣将单季评分匹配到对应的独立季度条目并标记为看过，TMDB 则忽略其不支持的单季
-评分。
 
-4. Capability 与分发
+4. Capability 与调用规则
+========================
 
-manifest.capabilities 可包含 wishlist、progress、complete、dropped、rating。SyncCore 只在
-插件已启用，且请求的 status/rating 至少一项与 capability 相交时调用 mark()。插件可以只
-处理支持的字段，必须忽略请求中自己未声明或无法实现的操作。
+manifest.capabilities 只能从 wishlist、progress、complete、dropped、rating 中选择。只声明
+能够可靠实现的能力，不要为了接收更多请求而虚报。
 
-例如：只声明 rating 的 TMDB 插件不会收到单纯的 scrobble；声明 progress、complete、
-rating 的插件会收到这些状态或评分请求。
+核心仅在插件已启用，且 request.status 或 request.rating 对应的至少一个能力与声明相交时
+调用 mark()。一次请求可能同时包含支持和不支持的动作。例如只声明 rating 的插件收到同时
+带 status 和 rating 的请求时，只处理评分。若相关动作在当前媒体层级无法实现，返回 ignored
+并说明原因。
 
-5. 最小插件结构
+能力声明是“平台动作能力”，不是“所有媒体层级均支持”的承诺。层级差异必须在 mark() 中
+依据 source_media_type、season_number 和 episode_number 明确处理。
 
-创建 plugins/my_service/plugin.py：
 
-from mediasync.models import AnnotationRequest, MarkerResult
-from mediasync.synccore.plugin_api import (
-    PLUGIN_API_VERSION, PluginContext, PluginManifest
-)
+5. 接入前调研
+=============
 
-class MyPlugin:
-    manifest = PluginManifest(
-        plugin_api_version=PLUGIN_API_VERSION,
-        plugin_id="my_service",
-        name="My Service",
-        description="同步在看与看过。",
-        capabilities=frozenset({"progress", "complete"}),
-    )
+编码前应从目标平台官方文档确认以下信息。关键行为缺少可靠依据时，应保守地缩小
+capabilities，并把尚未确认的部分记录为接入限制。
 
-    async def mark(
-        self, request: AnnotationRequest, context: PluginContext
-    ) -> MarkerResult:
-        # request 已标准化；在这里调用目标服务 API。
-        return MarkerResult("my_service", True, "已同步")
+  A. 条目解析
+    - 是否可直接用 TMDB ID、IMDb ID 查询？
+    - 电影和剧集是否使用不同类型参数或端点？
+    - 哪个响应字段是稳定的目标条目 ID？
+    - 无结果、多结果、类型不一致时如何处理？
 
-plugin = MyPlugin()
+  B. 标注动作
+    - 各状态分别对应哪个端点和枚举值？
+    - 状态是幂等更新，还是追加记录？
+    - 是否需要读取当前状态以防降级？
+    - 评分范围、步长、清除语义是什么？评分是否会隐式改变状态？
 
-入口必须导出名为 plugin 的实例，或导出无参数 create_plugin() 工厂。plugin_id 只能包含
-字母、数字和下划线，必须与目录名相同。mark 必须是 async 方法，并返回 MarkerResult：
+  C. 媒体层级
+    - 平台标注整部电影、整部剧、季度还是单集？
+    - season/episode 能否精确映射？不能时应忽略还是提升到整剧？
+    - 提升是否会产生错误语义？若会，必须 ignored，不能猜测。
 
-  service   插件 ID
-  success   本插件是否成功完成本次请求
-  message   可显示、可写日志的简短结果
-  item_uuid 可选，目标服务条目 ID
+  D. 认证与配置
+    - 使用静态 token、API key、OAuth 还是其他机制？
+    - OAuth 的端点、scope、state、回调地址和刷新机制是什么？
+    - 哪些值是普通设置，哪些属于 credential_keys？
 
-插件抛出的未处理异常会被 SyncCore 捕获，该插件本次结果记为失败，不影响其他插件执行。
+  E. 运行约束
+    - 超时、速率限制、分页、错误响应和重试规则是什么？
+    - 目标 API 是否支持幂等键？哪些错误可安全重试？
+    - 是否有身份接口用于验证凭据和后台展示？
 
-6. 后台设置声明
+建议先形成实现映射表，再编码：
 
-manifest.settings 可以声明通用后台输入框：
+  SyncCore 输入        目标平台依据                 插件策略
+  -------------------  ---------------------------  ----------------------------
+  movie + tmdb_id      电影外部 ID 查询端点          精确匹配后保存目标 item_id
+  show + imdb_id       剧集外部 ID 查询端点          空 ID 或非唯一结果时 ignored
+  status=progress      状态枚举 "in_progress"        声明 progress 并做防降级检查
+  rating=0             官方删除评分端点              调用删除；无此能力则 ignored
+  episode 层级评分     平台仅支持整剧评分             ignored，不提升为整剧评分
 
-from mediasync.synccore.plugin_api import SettingField
+表中的目标字段均为虚构示意。最终代码必须逐项对应目标平台官方文档。
 
-settings=(
-    SettingField(
-        key="token",
-        label="Access Token",
-        secret=True,
-        required=True,
-        placeholder="粘贴 token",
-        help_text="从目标服务的开发者设置中创建。",
-    ),
-)
-credential_keys=("token",)
 
-设置按 plugin_id 隔离存入数据库。插件通过 context.get("token") 读取，不能直接依赖
-SyncCore 数据库键。secret=True 只控制后台输入展示；值仍保存在 SQLite 中，应保护 data
-目录。credential_keys 用于“断开”时清理凭据。
+6. 最小插件骨架
+===============
 
-内置 NeoDB 插件声明必填的 client_id、client_secret。用户应先自行注册 NeoDB OAuth 应用，
-其回调地址必须是 ADMIN_PUBLIC_URL + /oauth/plugins/neodb/callback，再把获得的两项凭据填入
-后台。插件不会调用 /api/v1/apps，也不会自动注册应用。
+创建 plugins/catalog_service/plugin.py：
 
-凭据保存在 plugins/neodb/app_credentials.json，文件权限为 0600，并被 .gitignore 和
-.dockerignore 排除。插件目录需要可写；无需设置 NEODB_CLIENT_ID 或 NEODB_CLIENT_SECRET
-环境变量。Client ID 可在后台直接编辑；Secret 不回显，留空表示保留原值。
+  from mediasync.models import AnnotationRequest, MarkerResult
+  from mediasync.synccore.plugin_api import (
+      PLUGIN_API_VERSION,
+      PluginContext,
+      PluginManifest,
+  )
 
-插件可选实现：
+
+  class CatalogServicePlugin:
+      manifest = PluginManifest(
+          plugin_api_version=PLUGIN_API_VERSION,
+          plugin_id="catalog_service",
+          name="Catalog Service",
+          description="同步目标平台明确支持的媒体状态。",
+          capabilities=frozenset({"progress", "complete"}),
+      )
+
+      async def mark(
+          self, request: AnnotationRequest, context: PluginContext
+      ) -> MarkerResult:
+          # 校验版本和层级，用非空外部 ID 精确解析条目，再执行受支持动作。
+          return MarkerResult(
+              service=self.manifest.plugin_id,
+              status="success",
+              content="状态已同步",
+              item_uuid="target-item-id",
+          )
+
+
+  plugin = CatalogServicePlugin()
+
+mark 必须是 async 方法并返回 MarkerResult：
+
+  service
+    必须等于 manifest.plugin_id，否则核心把本次调用记为失败。
+
+  status
+    success：动作已确认成功，或目标端已经是所需状态。
+    ignored：平台不支持、层级不适用、没有可靠匹配或无需操作。
+    failed：插件已确认本次失败。也可抛异常，由核心转换为失败结果。
+
+  content
+    任意可 JSON 序列化内容。应简短、可操作，且不得包含秘密值或完整敏感响应。
+
+  item_uuid
+    可选的目标平台稳定条目 ID。不要放标题、访问 token 或临时请求 ID。
+
+未处理异常会被核心捕获，不影响其他插件。仍应捕获可分类的目标 API 错误，以区分 ignored、
+可理解的 failed 和程序缺陷。
+
+
+7. 条目解析与动作实现准则
+=========================
+
+推荐的 mark() 顺序：
+
+  1. 校验 schema_version 主版本；
+  2. 从 external_ids 按名称建立映射并过滤空值；
+  3. 按 media_type 选择目标平台资源类型；
+  4. 用目标平台支持的最强外部 ID 精确查询；
+  5. 验证结果类型和外部 ID，零个或多个有效结果均不写入；
+  6. 根据 source_media_type 判断动作层级是否可表达；
+  7. 分别计算 status 操作和 rating 操作；
+  8. 必要时读取现状，阻止状态降级；
+  9. 调用目标 API，只在响应明确成功时返回 success。
+
+通用规则：
+
+  - 优先使用稳定外部 ID；标题只可辅助校验和记录。
+  - 一次调用不能同时设置状态和评分时，应明确顺序并处理部分成功；不得笼统声称全部成功。
+  - 如果评分会被目标平台自动转换为“已看”，必须显式处理这个副作用。
+  - 所有 HTTP 请求设置有限超时。只对官方说明可安全重试的瞬时错误有限重试，并遵守
+    Retry-After；认证失败、参数错误和非幂等写入不要盲目重试。
+  - 401/403 通常 failed；搜索 404 通常 ignored；429 和 5xx 依据官方重试约定处理。
+  - event_key 可用于目标 API 的幂等头；若平台不支持，同一状态的 PUT/PATCH 通常比追加型
+    POST 更适合重试。
+
+
+8. 后台设置
+===========
+
+manifest.settings 声明后台输入字段：
+
+  from mediasync.synccore.plugin_api import SettingField
+
+  settings=(
+      SettingField(
+          key="access_token",
+          label="Access Token",
+          secret=True,
+          required=True,
+          placeholder="粘贴访问令牌",
+          help_text="请从目标平台开发者设置中创建。",
+      ),
+  )
+  credential_keys=("access_token",)
+
+SettingField 字段：
+
+  key           插件内唯一键；通过 context.get(key) 读取。
+  label         后台标签。
+  secret        为 True 时不在后台回显；这不是数据库加密保证。
+  required      保存时要求非空。
+  placeholder   输入提示。
+  help_text     获取方式、格式或权限说明。
+  persist       默认 True；False 表示核心不保存该输入。
+
+设置按 plugin_id 隔离。插件不得读取数据库内部键。credential_keys 表示账号凭据：OAuth 回调
+只保存这个列表中的值，用户“断开”时核心会清除这些键并禁用插件。断开后应保留的普通选项
+不要放入 credential_keys。
+
+可选设置钩子：
 
   async validate_settings(values: dict[str, str], context: PluginContext) -> None
-    后台保存前验证。成功返回 None，失败抛异常。
+    保存前验证候选值；失败抛出不含秘密信息的异常。
 
   async configure_settings(values: dict[str, str], context: PluginContext) -> None
-    验证后、保存通用设置前执行。插件可在这里注册第三方应用，并把专属数据写入自己的
-    目录。失败应抛异常，通用设置不会保存。
+    验证后、持久化前执行额外配置；失败时通用设置不会保存。
+
+  settings_values(context: PluginContext) -> Mapping[str, str] | None
+    可选地补充上下文设置值，适合插件自行管理的数据；不得借此回显秘密。
 
   async identity(context: PluginContext) -> dict | None
-    返回账号资料供后台显示；未配置返回 None。常用显示键为 display_name、username、
-    name、handle，可用 invalid=True 标记失效。
+    返回后台账号资料；未配置返回 None。常用显示键为 display_name、username、name、handle；
+    凭据失效可返回 invalid=True。
+
+secret=True 仅控制展示。值仍可能保存在 SQLite 中，必须保护 data 目录，也不能记录
+context.values。
+
+
+9. OAuth 接入
+============
+
+只有目标平台需要 OAuth 时才实现：
 
   auth_available(context: PluginContext) -> bool
-    可选，说明当前环境是否满足 OAuth 登录条件。
+    可选。当前配置不足以发起授权时返回 False。
 
   oauth_uses_state: bool
-    可选，默认 True。只有服务确实不会回传 state 时才设为 False；核心仍要求存在发起登录时
-    保存的 session。内置 TMDB v3 插件使用 False。
+    可选，默认 True。只有平台明确不回传 state 时才设为 False；核心仍要求存在发起登录时
+    保存的 session。只要平台支持 state，就必须保持默认值以防 CSRF。
 
-  async auth_start(context, callback_url, state) -> tuple[str, dict[str, str]]
-    返回授权跳转 URL 和需要临时保存在加密 session 中的数据。
+  async auth_start(
+      context: PluginContext, callback_url: str, state: str
+  ) -> tuple[str, dict[str, str]]
+    返回授权跳转 URL 和供回调使用的临时数据。不要把客户端 secret 放入跳转 URL。
 
-  async auth_callback(context, callback_url, query, state_data) -> dict[str, str]
-    完成 OAuth，返回要保存的 credential_keys 键值。
+  async auth_callback(
+      context: PluginContext,
+      callback_url: str,
+      query: dict[str, str],
+      state_data: dict[str, str],
+  ) -> dict[str, str]
+    处理回调并交换 token，返回要保存的 credential_keys 键值。核心丢弃未声明的键。
 
-OAuth 插件的回调路径为 /oauth/plugins/{plugin_id}/callback。设置 ADMIN_PUBLIC_URL 时，
-callback_url 为“ADMIN_PUBLIC_URL + 该路径”；否则根据当前后台请求生成。NeoDB 等要求严格
-匹配回调地址的服务，应注册这个完整 URL。
+固定回调路径为 /oauth/plugins/{plugin_id}/callback。设置 ADMIN_PUBLIC_URL 时，callback_url
+为该外部基础 URL 加固定路径；否则根据当前后台请求生成。注册第三方应用必须使用运行时的
+完整 callback_url。
 
-7. 核心只读设置
+访问令牌会过期时，必须依据目标文档设计刷新策略。refresh token、过期时间等也应列入
+credential_keys，更新时不得在异常中输出原值。
 
-context.get_core("tmdb_api_token") 可读取 SyncCore 必填的 TMDB API token；
-context.get_core("admin_public_url") 可读取后台的外部基础 URL，用于生成 OAuth 回调。插件
-不应修改核心设置。目前不向插件暴露原始 webhook、数据库连接或 Plex 专用对象。
 
-8. 兼容性规则
+10. 核心只读设置
+================
 
-  - Plugin API 主版本不匹配时插件拒绝加载。
-  - AnnotationRequest 新增可选字段属于向后兼容；删除字段、改名或改变语义必须升级主版本。
-  - 插件不得修改 request；所有请求 dataclass 都是 frozen。
-  - 插件应该设置 HTTP 超时，避免长期阻塞一次 webhook。
-  - 插件应该尽量幂等，并避免把 complete 降级为 progress/wishlist。
-  - 插件专属凭据文件应限制权限，并加入 .gitignore；第三方包需加入镜像 requirements。
+插件可读取：
+
+  context.get_core("tmdb_api_token")
+  context.get_core("admin_public_url")
+
+前者仅在目标平台确需额外查询 TMDB 数据时使用；通常 request 已包含标注所需 ID。后者用于
+构造外部地址。插件不能修改核心设置，也不会获得原始 webhook、数据库连接或上游专用对象。
+
+
+11. 测试与验收清单
+==================
+
+至少覆盖以下契约测试；HTTP 使用 mock，不依赖真实账号：
+
+  加载与清单
+    [ ] 目录名、plugin_id 和 MarkerResult.service 一致。
+    [ ] plugin_api_version 使用 PLUGIN_API_VERSION。
+    [ ] mark 是 async，capabilities 只声明实际支持的动作。
+
+  条目解析
+    [ ] movie 与 show 选择正确的目标资源类型。
+    [ ] 外部 ID 顺序变化、空值等情况不会误匹配。
+    [ ] 零结果、多结果、类型不符时不写入并返回 ignored。
+    [ ] 标题相同但 ID 不同的候选不会仅凭标题命中。
+
+  状态与评分
+    [ ] 每个声明状态映射到正确目标值。
+    [ ] complete 不会被 progress 或 wishlist 降级。
+    [ ] rating=None 不改评分，rating=0 按能力清除，0 和 10 正确换算。
+    [ ] 同时包含状态与评分时，两部分按声明独立处理。
+    [ ] movie、show、season、episode 的支持与忽略策略各有测试。
+
+  配置与认证
+    [ ] 缺少必填设置时给出清晰错误。
+    [ ] token 无效、权限不足和拒绝授权不会泄露秘密。
+    [ ] OAuth state 默认开启，回调只返回 credential_keys 中的值。
+    [ ] identity 未配置、有效和失效状态可被后台安全展示。
+
+  网络与结果
+    [ ] 所有 HTTP 调用都有超时。
+    [ ] 2xx、401/403、404、429、5xx 和格式错误响应被合理分类。
+    [ ] content 可 JSON 序列化，不包含 token、secret、授权码或敏感响应。
+    [ ] 可重试写操作有幂等策略；非幂等操作不盲目重试。
+
+提交前还应运行项目现有测试，并确认新增依赖已进入部署镜像。
+
+
+12. 提交要求
+============
+
+一个完整的插件提交应包括：
+
+  1. 目标能力到 SyncCore capability 的映射，以及明确不支持的能力；
+  2. 媒体 ID 查找策略和 movie/show/season/episode 层级策略；
+  3. 可直接放入 plugins/{plugin_id}/ 的完整代码，而非只有伪代码；
+  4. 必要的设置或 OAuth 声明，以及所需 scope 和回调要求；
+  5. mock HTTP 的契约测试，覆盖成功、忽略、失败和秘密保护；
+  6. 新增依赖和部署变更；没有则明确说明；
+  7. 官方文档尚未明确的假设、限制或阻塞项。
+
+若两个文档存在字段名差异，本文档决定 SyncCore 输入语义，目标平台文档决定出站 HTTP
+行为。适配层负责在两者之间显式转换。
+
+
+13. 兼容性规则
+==============
+
+  - Plugin API 版本必须与核心完全匹配；当前为“2”。
+  - AnnotationRequest 新增可选字段属于向后兼容；删除、改名或改变语义需升级主版本。
+  - 请求 dataclass 均为 frozen，插件不得修改。
+  - 插件加载、调用或目标 API 失败不得影响其他插件。
+  - 未在本规范公开的核心内部对象都不是稳定 API，插件不得依赖。
