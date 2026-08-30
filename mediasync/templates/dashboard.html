@@ -24,12 +24,10 @@
 
 <section class="card plugins-card">
   <h2>事件来源</h2>
-  <p class="muted">事件源适配器负责验证和筛选上游请求，符合条件的事件才会进入 SyncCore。</p>
   <div class="connections">
   {% for item in inbound_adapters %}
     <section class="plugin-card adapter-card">
       <div class="plugin-heading"><h2>{{ item.manifest.name }}</h2></div>
-      <p class="muted">{{ item.manifest.description }}</p>
       {% if item.manifest.settings %}
       <form method="post" action="/inbound-adapters/{{ item.manifest.adapter_id }}/settings" class="credential-editor adapter-settings{% if item.settings_configured and edit_adapter != item.manifest.adapter_id %} is-configured{% endif %}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -53,7 +51,6 @@
 
 <section class="card plugins-card">
   <h2>标注插件</h2>
-  <p class="muted">验证与保存只检查模块是否可用；右上角开关决定 SyncCore 是否向该模块分发信息。</p>
   {% if plugin_problems %}
     {% for problem in plugin_problems %}<p class="alert error">{{ problem.filename }}：{{ problem.message }}</p>{% endfor %}
   {% endif %}
@@ -62,7 +59,7 @@
   {% for item in plugins %}
     <section class="plugin-card{% if not item.enabled %} is-disabled{% endif %}">
       <div class="plugin-heading">
-        <h2>{{ item.manifest.name }} 插件</h2>
+        <h2>{{ item.manifest.name }}</h2>
         <div class="plugin-controls">
           <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/enabled" class="plugin-toggle-form">
             <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -72,15 +69,8 @@
               <span class="switch-state">{% if item.enabled %}启用{% else %}断开{% endif %}</span>
             </label>
           </form>
-          {% if item.identity_check_available and item.configured %}
-            <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/check" class="plugin-check-form">
-              <input type="hidden" name="csrf" value="{{ csrf }}">
-              <button type="submit" class="ghost connection-check-button">检查连接</button>
-            </form>
-          {% endif %}
         </div>
       </div>
-      <p class="muted">{{ item.manifest.description }}</p>
 
       <p class="plugin-connection-status">
       {% if item.identity %}
@@ -93,10 +83,18 @@
       </p>
 
       {% if item.configured %}
-        <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/disconnect" class="account-disconnect-form">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button class="danger" type="submit">断开 {{ item.manifest.name }} 连接</button>
-        </form>
+        <div class="account-actions">
+          {% if item.identity_check_available %}
+            <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/check" class="plugin-check-form">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button type="submit" class="ghost connection-check-button">检查连接</button>
+            </form>
+          {% endif %}
+          <form method="post" action="/plugins/{{ item.manifest.plugin_id }}/disconnect" class="account-disconnect-form">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="danger" type="submit">断开 {{ item.manifest.name }} 连接</button>
+          </form>
+        </div>
       {% else %}
         {% if item.auth_available %}<a class="button" href="/oauth/plugins/{{ item.manifest.plugin_id }}/start">登录 {{ item.manifest.name }}</a>{% endif %}
         {% if not item.auth_available and not item.manifest.settings %}<p class="muted">该插件当前不提供可用的账号配置方式。</p>{% endif %}

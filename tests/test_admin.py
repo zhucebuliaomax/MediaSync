@@ -108,8 +108,10 @@ def test_dashboard_discovers_builtin_plugins(tmp_path, monkeypatch):
         )
 
     assert response.status_code == 200
-    assert "NeoDB 插件" in response.text
-    assert "TMDB 插件" in response.text
+    assert "NeoDB 插件" not in response.text
+    assert "TMDB 插件" not in response.text
+    assert ">NeoDB</h2>" in response.text
+    assert ">TMDB</h2>" in response.text
     assert "事件来源" in response.text
     assert "标注插件" in response.text
     assert 'action="/inbound-adapters/plex/settings"' in response.text
@@ -117,12 +119,14 @@ def test_dashboard_discovers_builtin_plugins(tmp_path, monkeypatch):
     assert "更换用户" in response.text
     assert 'action="/plugins/neodb/enabled"' in response.text
     assert 'action="/plugins/douban/check"' in response.text
-    assert response.text.index('action="/plugins/douban/enabled"') < response.text.index(
-        'action="/plugins/douban/check"'
+    assert response.text.index('action="/plugins/douban/check"') < response.text.index(
+        'action="/plugins/douban/disconnect"'
     )
     assert re.search(
-        r'class="plugin-card is-disabled".*?豆瓣 插件', response.text, re.DOTALL
+        r'class="plugin-card is-disabled".*?<h2>豆瓣</h2>', response.text, re.DOTALL
     )
+    assert "事件源适配器负责验证和筛选上游请求" not in response.text
+    assert "验证与保存只检查模块是否可用" not in response.text
     assert "断开" in response.text
     assert 'id="toast-root"' in response.text
     assert 'id="page-error"' not in response.text

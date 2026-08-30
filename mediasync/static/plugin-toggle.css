@@ -5,11 +5,25 @@
   gap: 16px;
 }
 
+button,
+.button {
+  border: 1px solid #30363d;
+  background: #21262d;
+}
+
+.danger {
+  border-color: #b62324;
+  background: #b62324;
+}
+
 .plugin-heading h2 { margin-bottom: 8px; }
 .plugin-toggle-form { flex: none; }
 .plugin-controls { display: flex; align-items: center; gap: 12px; flex: none; }
 .plugin-check-form { margin: 0; }
 .connection-check-button { padding: 6px 10px; font-size: .78rem; }
+.account-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.account-actions form { margin: 0; }
+.account-actions .connection-check-button { padding: 10px 15px; font-size: inherit; }
 .plugin-card.is-disabled { color: #8b949e; }
 .plugin-card.is-disabled > :not(.plugin-heading) { filter: grayscale(1); opacity: .55; }
 .plugin-card.is-disabled .plugin-heading h2 { color: #8b949e; opacity: .55; }
