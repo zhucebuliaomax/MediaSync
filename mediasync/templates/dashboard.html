@@ -9,9 +9,9 @@
      data-notice="{{ notice or '' }}" data-error="{{ error or '' }}"></div>
 
 <section class="card required">
-  <h2>TMDB 元数据 API <span class="required-label">必填</span></h2>
-  <p class="muted">用于统一编号、查询剧集总数，<a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">点此获取</a>。</p>
-  <p>{% if tmdb_api_configured %}<span class="dot ok"></span>已配置并验证{% else %}<span class="dot bad"></span>尚未配置，webhook 只能记录失败日志{% endif %}</p>
+  <h2>TMDB 元数据 API <span class="required-label">fallback</span></h2>
+  <p class="muted">用于本地 ID 数据库未命中时匹配作品，以及查询剧集总数，<a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">点此获取</a>。</p>
+  <p>{% if tmdb_api_configured %}<span class="dot ok"></span>已配置并验证{% else %}<span class="dot bad"></span>尚未配置；本地未命中或单集完播判断将失败{% endif %}</p>
   <form method="post" action="/settings/tmdb/api-token" class="credential-editor{% if tmdb_api_configured and edit != 'tmdb_api' %} is-configured{% endif %}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="credential-fields">

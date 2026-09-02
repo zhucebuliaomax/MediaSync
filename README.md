@@ -1,7 +1,7 @@
 # MediaSync
 
 MediaSync 通过 Plex 适配器或标准 JSON webhook 接收媒体事件。SyncCore 只处理平台无关事件，
-通过必需的 TMDB 元数据 API 统一编号和剧集状态，再将标准化请求分发给本地标注插件。仓库
+优先通过本地 ID 数据库统一编号，未命中时 fallback 到 TMDB 元数据 API，再将标准化请求分发给本地标注插件。仓库
 内置 Bangumi、NeoDB 与 TMDB 账号插件。
 
 - 电影收到 `playback.completed`：标记为 `complete`（看过）。
@@ -43,8 +43,14 @@ Plex webhook 会包含服务器上其他成员的事件。首次使用时还需�
 填写需要同步的 Account ID；未配置或 Account ID 不匹配的请求会直接忽略，不会进入
 SyncCore、查询 TMDB 或调用标注插件。
 
-首次进入后台必须填写 TMDB API Read Access Token。它属于 SyncCore，负责元数据查询，不
-等于 TMDB 标注插件的用户登录。随后可在标注插件区域配置或登录账号，并用各模块右上角的
+容器每次启动会检查 [MediaSyncIDData 最新 Release](https://github.com/zhucebuliaomax/MediaSyncIDData/releases/latest)，
+校验 SHA-256 后将数据库原子更新到 `./data/mediasync_ids.sqlite3`。SyncCore 优先按 IMDb、
+TMDB 或 TheTVDB ID 查询本地数据库，并把同一作品查到的 Wikidata、IMDb、TMDB、TheTVDB、
+Douban 和 Letterboxd ID 全部传给下游插件。数据库未命中时才使用 TMDB API 匹配；单集完播
+仍需从 TMDB 获取季度集数来判断是否为最后一集。
+
+建议首次进入后台填写 TMDB API Read Access Token，以覆盖数据库未命中和单集完播判断。
+它属于 SyncCore，负责 fallback 元数据查询，不等于 TMDB 标注插件的用户登录。随后可在标注插件区域配置或登录账号，并用各模块右上角的
 开关决定 SyncCore 是否向它分发信息。验证和保存配置不会自动启用模块。
 
 NeoDB 插件中填写已有 OAuth 应用的 Client ID 与 Client Secret，保存后写入

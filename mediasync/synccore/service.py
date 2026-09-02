@@ -18,23 +18,24 @@ from mediasync.synccore.tmdb import TMDBClient
 def _standard_external_ids(
     event: MediaEvent, media: ResolvedMedia
 ) -> tuple[ExternalId, ...]:
-    """Always expose the two identifiers in the stable plugin boundary.
-
-    IMDb is intentionally not inferred: an absent source IMDb ID is represented by
-    an empty value. TMDB uses the resolved work ID so episode events point at their
-    parent show rather than an episode-level source ID.
-    """
+    """Expose every resolved provider ID while keeping stable IMDb/TMDB entries."""
+    all_ids = (*media.external_ids, *event.external_ids)
     imdb_id = next(
-        (item.value for item in event.external_ids if item.provider == "imdb"), ""
+        (item.value for item in all_ids if item.provider.casefold() == "imdb"), ""
     )
-    other_ids = tuple(
-        item for item in event.external_ids if item.provider not in {"imdb", "tmdb"}
-    )
-    return (
+    values = (
         ExternalId("imdb", imdb_id),
         ExternalId("tmdb", str(media.tmdb_id)),
-        *other_ids,
+        *(item for item in all_ids if item.provider.casefold() not in {"imdb", "tmdb"}),
     )
+    seen: set[tuple[str, str]] = set()
+    result: list[ExternalId] = []
+    for item in values:
+        key = (item.provider.casefold(), item.value)
+        if (item.value or item.provider == "imdb") and key not in seen:
+            seen.add(key)
+            result.append(ExternalId(key[0], item.value))
+    return tuple(result)
 
 
 def standardize(event: MediaEvent, media: ResolvedMedia) -> AnnotationRequest:
@@ -120,15 +121,10 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
         return False, message
 
     api_token = db.get_setting("tmdb_api_token")
-    if not api_token:
-        message = "尚未配置必填的 TMDB API Read Access Token"
-        db.finish_delivery(delivery_id, "failed", message)
-        return False, message
-
     try:
         media = await TMDBClient(api_token).resolve(event)
     except Exception as exc:
-        message = f"TMDB 解析失败：{exc}"
+        message = f"媒体 ID 解析失败：{exc}"
         db.finish_delivery(delivery_id, "failed", message)
         return False, message
 
@@ -188,6 +184,10 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
         "source_media_type": request.media.source_media_type,
         "tmdb_id": request.media.tmdb_id,
         "imdb_id": imdb_id,
+        "external_ids": [
+            {"provider": item.provider, "value": item.value}
+            for item in request.media.external_ids
+        ],
         "status": request.status,
         "season": request.media.season_number,
         "episode": request.media.episode_number,

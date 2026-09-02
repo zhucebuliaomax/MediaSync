@@ -53,6 +53,38 @@ def test_standardize_preserves_source_imdb_and_uses_resolved_tmdb_id():
     )
 
 
+def test_standardize_outputs_all_resolved_platform_ids():
+    event = MediaEvent(
+        source="plex",
+        event_type="playback.completed",
+        media_type="movie",
+        title="Movie",
+        user="u",
+        external_ids=(ExternalId("tmdb", "100"),),
+        idempotency_key="all-ids-key",
+    )
+    media = ResolvedMedia(
+        "movie",
+        100,
+        "Movie",
+        "complete",
+        external_ids=(
+            ExternalId("imdb", "tt1234567"),
+            ExternalId("douban", "42"),
+            ExternalId("wikidata", "Q1"),
+        ),
+    )
+
+    request = service.standardize(event, media)
+
+    assert request.media.external_ids == (
+        ExternalId("imdb", "tt1234567"),
+        ExternalId("tmdb", "100"),
+        ExternalId("douban", "42"),
+        ExternalId("wikidata", "Q1"),
+    )
+
+
 @pytest.mark.asyncio
 async def test_process_policy_contains_empty_imdb_id(monkeypatch):
     finished = {}

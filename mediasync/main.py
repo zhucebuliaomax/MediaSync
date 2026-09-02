@@ -5,8 +5,11 @@ import os
 
 import uvicorn
 
+from mediasync.synccore.id_database import update_id_database
+
 
 async def serve() -> None:
+    await update_id_database()
     webhook = uvicorn.Server(
         uvicorn.Config(
             "mediasync.webhook_app:app",

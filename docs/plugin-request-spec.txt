@@ -109,8 +109,9 @@ mark() 收到 mediasync.models.AnnotationRequest 冻结 dataclass。以下 JSON 
     补全后的显示标题。只能用于日志或候选校验，不能单独作为唯一匹配键。
 
   media.external_ids
-    ExternalId(provider, value) 元组。当前包含 imdb 和 tmdb；value 可能为空。必须按 provider
-    名称读取，不能依赖元素顺序。
+    ExternalId(provider, value) 元组。固定包含 imdb 和 tmdb，并会包含 SyncCore 从本地 ID
+    数据库或 TMDB 查到的其他平台编号，例如 wikidata、tvdb、douban 和 letterboxd；imdb
+    value 可能为空。必须按 provider 名称读取，不能依赖元素顺序，也不应拒绝未知 provider。
 
   media.source_media_type
     原始动作层级，当前可能是 movie、show、season 或 episode。

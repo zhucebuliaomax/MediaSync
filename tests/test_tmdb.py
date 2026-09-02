@@ -92,7 +92,13 @@ async def test_tmdb_resolves_season_to_parent_show_with_tvdb_id():
     ) as client:
         resolved = await TMDBClient("api-token", client).resolve(event)
 
-    assert resolved == ResolvedMedia("show", 125988, "Silo", None, 1)
+    assert resolved.media_type == "show"
+    assert resolved.tmdb_id == 125988
+    assert resolved.title == "Silo"
+    assert resolved.desired_status is None
+    assert resolved.season_number == 1
+    assert ExternalId("tmdb", "125988") in resolved.external_ids
+    assert ExternalId("tvdb", "1928276") in resolved.external_ids
 
 
 @pytest.mark.asyncio

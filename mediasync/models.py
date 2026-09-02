@@ -52,6 +52,7 @@ class ResolvedMedia:
     season_number: int | None = None
     episode_number: int | None = None
     is_last_episode: bool | None = None
+    external_ids: tuple[ExternalId, ...] = ()
 
 
 @dataclass(frozen=True)
