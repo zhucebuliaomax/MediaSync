@@ -432,6 +432,10 @@ async def save_plugin_settings(
     for field in plugin.manifest.settings:
         value = str(form.get(field.key) or "").strip()
         if field.secret and not value:
+            bound_keys = getattr(field, "bound_to", ())
+            if any(str(form.get(key) or "").strip() != current.get(key) for key in bound_keys):
+                message = f"更改连接信息时请重新填写{field.label}"
+                return redirect(f"/?{urlencode({'error': message, 'edit': plugin_id})}")
             value = current.get(field.key)
         if field.required and not value:
             return redirect(f"/?notice={plugin.manifest.name}+缺少必填配置")

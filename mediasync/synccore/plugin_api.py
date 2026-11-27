@@ -18,6 +18,7 @@ class SettingField:
     placeholder: str = ""
     help_text: str = ""
     persist: bool = True
+    bound_to: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -319,6 +319,8 @@ SettingField 字段：
   placeholder   输入提示。
   help_text     获取方式、格式或权限说明。
   persist       默认 True；False 表示核心不保存该输入。
+  bound_to      可选，用于 secret 字段。绑定的设置字段变更时须重新输入此凭据，
+                避免把旧密码发送到新实例或用于另一个账号。
 
 设置按 plugin_id 隔离。插件不得读取数据库内部键。credential_keys 表示账号凭据：OAuth 回调
 只保存这个列表中的值，用户“断开”时核心会清除这些键并禁用插件。断开后应保留的普通选项

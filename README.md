@@ -2,7 +2,7 @@
 
 MediaSync 通过 Plex 适配器或标准 JSON webhook 接收媒体事件。SyncCore 只处理平台无关事件，
 优先通过本地 ID 数据库统一编号，未命中时 fallback 到 TMDB 元数据 API，再将标准化请求分发给本地标注插件。仓库
-内置 Bangumi、NeoDB 与 TMDB 账号插件。
+内置 Bangumi、NeoDB、TMDB、豆瓣与 Yamtrack 插件。
 
 - 电影收到 `playback.completed`：标记为 `complete`（看过）。
 - 剧集收到 `playback.completed`：查询 TMDB；非最后一集为 `progress`（在看），最后一集为
@@ -63,6 +63,24 @@ Bangumi 插件填写 Access Token 后，按季同步想看、在看、看过和�
 JSONLines 索引，未命中才调用搜索 API。Archive 默认每 168 小时在后台检查更新，下载包会
 校验官方 SHA-256 后安全解压并原子替换；更新间隔可在插件设置中调整。首次已有解压数据时
 会在 `plugins/bangumi` 下生成本地 SQLite 索引。
+
+### 自建 Yamtrack
+
+已在上游正式镜像 `ghcr.io/fuzzygrim/yamtrack:0.26.3` 验证。升级 MediaSync 时运行
+`docker compose up -d --build` 安装新增的 HTML 解析依赖。在管理后台打开 Yamtrack，
+填写 MediaSync 容器能访问的实例地址、Yamtrack 本地用户名和密码，保存后启用。
+插件使用 Yamtrack 网页的登录、CSRF 和标注表单，每次写入后回读确认。仅支持 SSO 登录的
+账号需要先具备本地密码登录方式。上游更改表单时应重新验证插件。
+
+| 发送的标注 | Yamtrack 行为 |
+| --- | --- |
+| 电影、整剧、单季的状态 | 按 TMDB ID 和原始层级同步想看、在看、看过或弃看，保留已有的较高观看进度。整季和整剧的显式状态变更沿用 Yamtrack 网页的联动规则。 |
+| 电影、整剧、单季的评分 | 对已有标注更新十分制个人评分，保留一位小数，0 清分。作品没有标注时忽略单独评分，以免凭空增加观看状态。 |
+| 单集完播或显式标为看过 | 只标记指定季、集。已看过即跳过，重复投递不会追加重看记录。 |
+| 单集的其他状态、评分 | 忽略，保留所属季和整剧的标注。 |
+
+参考上游 [部署说明](https://fuzzygrim.github.io/Yamtrack/dev/setup/) 和
+[0.26.3 标注入口](https://github.com/FuzzyGrim/Yamtrack/blob/v0.26.3/src/app/views.py)。
 
 ## Plex 配置说明
 

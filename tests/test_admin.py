@@ -112,6 +112,7 @@ def test_dashboard_discovers_builtin_plugins(tmp_path, monkeypatch):
     assert "TMDB 插件" not in response.text
     assert ">NeoDB</h2>" in response.text
     assert ">TMDB</h2>" in response.text
+    assert 'action="/plugins/yamtrack/settings"' in response.text
     assert "事件来源" in response.text
     assert "标注插件" in response.text
     assert 'action="/inbound-adapters/plex/settings"' in response.text
@@ -130,6 +131,24 @@ def test_dashboard_discovers_builtin_plugins(tmp_path, monkeypatch):
     assert "断开" in response.text
     assert 'id="toast-root"' in response.text
     assert 'id="page-error"' not in response.text
+
+
+def test_yamtrack_does_not_send_saved_password_to_new_instance(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "settings", SimpleNamespace(database_path=str(tmp_path / "db")))
+    plugin_dir = Path(__file__).resolve().parents[1] / "plugins"
+    monkeypatch.setattr(plugin_loader, "settings", SimpleNamespace(plugin_dir=str(plugin_dir)))
+    monkeypatch.setattr(admin_app, "settings", SimpleNamespace(admin_password="dev", log_limit=10))
+    with TestClient(admin_app.app) as client:
+        csrf = re.search(r'name="csrf" value="([^"]+)"', client.get("/login").text).group(1)
+        client.post("/login", data={"password": "dev", "csrf": csrf})
+        for key, value in {"base_url": "https://old.example", "username": "max", "password": "secret"}.items():
+            db.set_setting(plugin_loader.setting_key("yamtrack", key), value)
+        response = client.post("/plugins/yamtrack/settings", follow_redirects=False, data={
+            "csrf": csrf, "base_url": "https://new.example", "username": "max", "password": "",
+        })
+    assert "error=" in response.headers["location"]
+    assert "edit=yamtrack" in response.headers["location"]
+    assert db.get_setting(plugin_loader.setting_key("yamtrack", "base_url")) == "https://old.example"
 
 
 def test_plex_account_id_setting_uses_generic_inbound_adapter_form(
