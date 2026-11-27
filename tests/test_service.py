@@ -1,9 +1,19 @@
+import asyncio
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from mediasync.models import ExternalId, MediaEvent, ResolvedMedia
 from mediasync.synccore import service
+
+
+@pytest.fixture
+def delivery_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(service.db, "settings", SimpleNamespace(database_path=str(tmp_path / "state.db")))
+    service.db.init_db()
+    return service.db
 
 
 def test_standardize_always_outputs_tmdb_and_imdb_ids():
@@ -102,7 +112,7 @@ def test_standardize_outputs_all_resolved_platform_ids():
 
 
 @pytest.mark.asyncio
-async def test_process_policy_contains_empty_imdb_id(monkeypatch):
+async def test_process_policy_contains_empty_imdb_id(monkeypatch, delivery_db):
     finished = {}
     event = MediaEvent(
         source="plex",
@@ -179,7 +189,7 @@ def test_standardize_preserves_explicit_status_intent():
     ],
 )
 async def test_all_show_rating_scopes_are_output_to_plugins(
-    monkeypatch, source_type, season, episode
+    monkeypatch, source_type, season, episode, delivery_db
 ):
     finished = {}
     marked = []
@@ -248,3 +258,70 @@ async def test_all_show_rating_scopes_are_output_to_plugins(
     assert request.status is None
     policy = json.loads(finished["result"])["policy"]
     assert policy["source_media_type"] == source_type
+
+
+@pytest.mark.asyncio
+async def test_partial_retry_persists_targets_and_redacts_failures(delivery_db, monkeypatch):
+    event = MediaEvent("standard", "playback.completed", "movie", "Movie", "u",
+                       (ExternalId("tmdb", "1"),), "retry-key")
+    resolved = ResolvedMedia("movie", 1, "Movie", "complete")
+    resolver = AsyncMock(side_effect=[RuntimeError("private-detail"), resolved, resolved])
+    monkeypatch.setattr(service.TMDBClient, "resolve", resolver)
+
+    def target(name, outcomes):
+        manifest = SimpleNamespace(plugin_id=name, name=name, capabilities={"complete"})
+        return SimpleNamespace(manifest=manifest, mark=AsyncMock(side_effect=outcomes))
+
+    private = "Client error '401 Unauthorized' for url 'https://example.invalid/?session_id=private-detail'"
+    good = target("one", [service.MarkerResult("one", "success", "ok")])
+    flaky = target("two", [service.MarkerResult("two", "failed", private),
+                           service.MarkerResult("two", "success", "ok")])
+    plugins = [good, flaky]
+    monkeypatch.setattr(service, "discover", lambda: (plugins, []))
+    monkeypatch.setattr(service, "is_enabled", lambda _: True)
+    monkeypatch.setattr(service, "context_for", lambda _: None)
+
+    ok, message = await service.process(event, "{}")
+    assert not ok and "private-detail" not in message
+    ok, message = await service.process(event, "{}")
+    assert not ok and "HTTP 401" in message and "private-detail" not in message
+    assert "private-detail" not in delivery_db.recent_deliveries(1)[0]["result"]
+    plugins.append(target("later", []))
+    delivery_db.init_db()
+    assert (await service.process(event, "{}"))[0]
+    assert (await service.process(event, "{}"))[0]
+    assert [p.mark.await_count for p in plugins] == [1, 2, 0]
+    assert resolver.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_and_interrupted_fanout(delivery_db, monkeypatch):
+    event = MediaEvent("standard", "playback.completed", "movie", "Movie", "u",
+                       (ExternalId("tmdb", "1"),), "concurrent-key")
+    resolver = AsyncMock(return_value=ResolvedMedia("movie", 1, "Movie", "complete"))
+    monkeypatch.setattr(service.TMDBClient, "resolve", resolver)
+    entered = asyncio.Event()
+
+    async def interrupted(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    first = SimpleNamespace(manifest=SimpleNamespace(plugin_id="a", capabilities={"complete"}),
+                            mark=AsyncMock(return_value=service.MarkerResult("a", "success", "ok")))
+    second = SimpleNamespace(manifest=SimpleNamespace(plugin_id="b", capabilities={"complete"}),
+                             mark=AsyncMock(side_effect=interrupted))
+    monkeypatch.setattr(service, "discover", lambda: ([first, second], []))
+    monkeypatch.setattr(service, "is_enabled", lambda _: True)
+    monkeypatch.setattr(service, "context_for", lambda _: None)
+    ongoing = asyncio.create_task(service.process(event, "{}"))
+    await asyncio.wait_for(entered.wait(), 2)
+    repeat = asyncio.create_task(service.process(event, "{}"))
+    await asyncio.sleep(0.08)
+    assert resolver.await_count == 1 and not repeat.done()
+    ongoing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await ongoing
+    second.mark.side_effect = None
+    second.mark.return_value = service.MarkerResult("b", "success", "ok")
+    assert (await asyncio.wait_for(repeat, 2))[0]
+    assert first.mark.await_count == 1 and second.mark.await_count == 2

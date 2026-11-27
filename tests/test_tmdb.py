@@ -1,6 +1,7 @@
 import httpx
 import pytest
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from mediasync.models import (
@@ -11,6 +12,7 @@ from mediasync.models import (
     StandardMedia,
 )
 from mediasync.synccore.tmdb import TMDBClient
+from mediasync.synccore.service import standardize
 from mediasync.synccore.plugin_api import PluginContext
 from plugins.tmdb.plugin import TMDBPlugin
 
@@ -30,8 +32,10 @@ def episode_event(number: int) -> MediaEvent:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("episode,status", [(7, "progress"), (8, "complete")])
-async def test_tmdb_resolves_episode_status_and_ignores_specials(episode, status):
+@pytest.mark.parametrize("season,episode,status,season_finale", [
+    (1, 10, "progress", True), (2, 7, "progress", False), (2, 8, "complete", True),
+])
+async def test_tmdb_resolves_episode_status_and_ignores_specials(season, episode, status, season_finale):
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer api-token"
         return httpx.Response(
@@ -50,8 +54,10 @@ async def test_tmdb_resolves_episode_status_and_ignores_specials(episode, status
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handler), base_url="https://api.themoviedb.org"
     ) as client:
-        resolved = await TMDBClient("api-token", client).resolve(episode_event(episode))
+        event = replace(episode_event(episode), season_number=season)
+        resolved = await TMDBClient("api-token", client).resolve(event)
 
+    assert standardize(event, resolved).media.is_season_finale is season_finale
     assert resolved.desired_status == status
     assert resolved.is_last_episode is (status == "complete")
 

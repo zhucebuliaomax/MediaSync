@@ -87,7 +87,8 @@ mark() 收到 mediasync.models.AnnotationRequest 冻结 dataclass。以下 JSON 
       "source_media_type": "episode",
       "season_number": 2,
       "episode_number": 8,
-      "is_last_episode": false
+      "is_last_episode": false,
+      "is_season_finale": true
     },
     "status": "progress",
     "rating": null
@@ -124,8 +125,10 @@ mark() 收到 mediasync.models.AnnotationRequest 冻结 dataclass。以下 JSON 
   media.source_media_type
     原始动作层级，当前可能是 movie、show、season 或 episode。
 
-  media.season_number / episode_number / is_last_episode
-    季、集上下文；不适用时为 None。is_last_episode 由核心判断，插件无需自行推断。
+  media.season_number / episode_number / is_last_episode / is_season_finale
+    is_last_episode 表示全剧完播判定，is_season_finale 表示该集是 TMDB 所列本季末集。
+    例如剧集已有第二季时，第一季末集可以是 false / true。未查询季集数或该季集数未知时，
+    is_season_finale 为 None。核心的 progress / complete 仍沿用全剧完播规则。
 
   status
     None 或以下值：

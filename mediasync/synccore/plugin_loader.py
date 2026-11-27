@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from mediasync import db
+from mediasync.errors import error_summary
 from mediasync.config import settings
 from mediasync.synccore.plugin_api import PLUGIN_API_VERSION, PluginContext
 
@@ -119,7 +120,7 @@ def initialize_plugins() -> tuple[list[Any], list[PluginProblem]]:
             if previous:
                 sys.modules.pop(previous.module_name, None)
             problems.append(
-                PluginProblem(plugin_directory.name, f"{type(exc).__name__}: {exc}")
+                PluginProblem(plugin_directory.name, error_summary(exc, f"插件加载失败（{type(exc).__name__}）"))
             )
     for stale in set(_cache) - active_paths:
         previous = _cache.pop(stale, None)

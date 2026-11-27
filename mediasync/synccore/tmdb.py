@@ -10,6 +10,10 @@ from mediasync.models import ExternalId, MediaEvent, ResolvedMedia
 from mediasync.synccore.id_database import IdentifierDatabase, IdentifierMatch
 
 
+class MediaResolutionError(RuntimeError):
+    """Safe, locally authored explanation of a metadata resolution failure."""
+
+
 class TMDBClient:
     """Resolve metadata from the local ID index first, then fall back to TMDB."""
 
@@ -33,7 +37,7 @@ class TMDBClient:
 
     async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         if not self.api_token:
-            raise RuntimeError("本地 ID 数据库未命中，且尚未配置 TMDB API Read Access Token")
+            raise MediaResolutionError("本地 ID 数据库未命中，且尚未配置 TMDB API Read Access Token")
         if self._client:
             return await self._client.request(method, path, headers=self.headers, **kwargs)
         async with httpx.AsyncClient(
@@ -70,17 +74,16 @@ class TMDBClient:
         return await self._details("show", tmdb_id)
 
     @staticmethod
-    def _last_regular_episode(details: dict[str, Any]) -> tuple[int, int]:
-        seasons = [
-            item
+    def _season_lengths(details: dict[str, Any]) -> dict[int, int]:
+        seasons = {
+            int(item["season_number"]): int(item["episode_count"])
             for item in details.get("seasons") or []
             if int(item.get("season_number") or 0) > 0
             and int(item.get("episode_count") or 0) > 0
-        ]
+        }
         if not seasons:
-            raise RuntimeError("TMDB 没有可用的季度集数")
-        last = max(seasons, key=lambda item: int(item["season_number"]))
-        return int(last["season_number"]), int(last["episode_count"])
+            raise MediaResolutionError("TMDB 没有可用的季度集数")
+        return seasons
 
     @staticmethod
     def _tmdb_id(match: IdentifierMatch | None) -> int:
@@ -166,7 +169,7 @@ class TMDBClient:
                     tmdb_id = int(results[0]["id"])
                     title = str(results[0].get("title") or title)
             if not tmdb_id:
-                raise RuntimeError("TMDB 无法识别电影编号")
+                raise MediaResolutionError("TMDB 无法识别电影编号")
             details = await self._details("movie", tmdb_id)
             return ResolvedMedia(
                 "movie", tmdb_id, str(details.get("title") or title), "complete",
@@ -196,7 +199,7 @@ class TMDBClient:
                     tmdb_id = int(results[0]["id"])
                     title = str(results[0].get("name") or title)
             if not tmdb_id:
-                raise RuntimeError("TMDB 无法识别剧目编号")
+                raise MediaResolutionError("TMDB 无法识别剧目编号")
             details = await self._details("show", tmdb_id)
             return ResolvedMedia(
                 "show", tmdb_id, str(details.get("name") or title), "complete",
@@ -223,8 +226,21 @@ class TMDBClient:
                     break
             if not tmdb_id and tmdb_ids:
                 tmdb_id = tmdb_ids[0]
+            if not tmdb_id:
+                for imdb_id in imdb_ids:
+                    found = await self._find_imdb(imdb_id)
+                    seasons = found.get("tv_season_results") or []
+                    shows = found.get("tv_results") or []
+                    if len(seasons) == 1:
+                        item = seasons[0]
+                        tmdb_id = int(item["show_id"])
+                        season = int(item["season_number"])
+                        break
+                    if not seasons and len(shows) == 1:
+                        tmdb_id = int(shows[0]["id"])
+                        break
             if not tmdb_id or season is None:
-                raise RuntimeError("TMDB 无法确定剧目 ID 或季号")
+                raise MediaResolutionError("TMDB 无法确定剧目 ID 或季号")
             details = await self._tv_details(tmdb_id)
             return ResolvedMedia(
                 "show", tmdb_id, str(details.get("name") or event.title), None, season,
@@ -232,7 +248,7 @@ class TMDBClient:
             )
 
         if event.media_type != "episode":
-            raise RuntimeError(f"暂不支持媒体类型 {event.media_type}")
+            raise MediaResolutionError(f"暂不支持媒体类型 {event.media_type}")
 
         tmdb_id = local_tmdb_id
         season = event.season_number
@@ -284,13 +300,16 @@ class TMDBClient:
                     tmdb_id = candidate
                     break
         if not tmdb_id or not season or not episode:
-            raise RuntimeError("TMDB 无法确定剧目 ID、季号或集号")
+            raise MediaResolutionError("TMDB 无法确定剧目 ID、季号或集号")
 
         details = await self._tv_details(tmdb_id)
-        last_season, last_episode = self._last_regular_episode(details)
+        lengths = self._season_lengths(details)
+        last_season = max(lengths)
+        last_episode = lengths[last_season]
         is_last = (season, episode) >= (last_season, last_episode)
         return ResolvedMedia(
             "show", tmdb_id, str(details.get("name") or title),
             "complete" if is_last else "progress", season, episode, is_last,
             self._resolved_ids(event, "show", tmdb_id, details, local_match=local_match),
+            is_season_finale=episode == lengths[season] if season in lengths else None,
         )

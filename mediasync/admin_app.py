@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from mediasync import db
+from mediasync.errors import error_summary
 from mediasync.config import settings
 from mediasync.inbound.registry import (
     adapters as inbound_adapters,
@@ -253,10 +254,12 @@ async def _check_plugin_identity(plugin: Any, context: Any) -> Any:
         identity = await asyncio.wait_for(
             identity_method(context), timeout=IDENTITY_TIMEOUT_SECONDS
         )
+        if isinstance(identity, dict) and identity.get("invalid"):
+            identity = {"username": error_summary(identity.get("username"), "账号验证失败，请检查凭据或连接"), "invalid": True}
     except TimeoutError:
         identity = {"username": "账号检查超时，可稍后重试", "invalid": True}
     except Exception as exc:
-        identity = {"username": f"插件检查失败：{exc}", "invalid": True}
+        identity = {"username": error_summary(exc, "插件检查失败"), "invalid": True}
     _remember_identity(plugin, context, identity)
     return identity
 
@@ -442,8 +445,8 @@ async def save_plugin_settings(
         if callable(configurator):
             await configurator(updates, context_for(plugin, updates))
     except Exception as exc:
-        logger.exception("插件 %s 配置失败", plugin_id)
-        message = str(exc) or f"{plugin.manifest.name} 配置失败"
+        message = error_summary(exc, f"{plugin.manifest.name} 配置失败，请检查凭据或连接")
+        logger.warning("插件 %s: %s", plugin_id, message)
         return redirect(f"/?{urlencode({'error': message, 'edit': plugin_id})}")
     for key, value in updates.items():
         field = next(item for item in plugin.manifest.settings if item.key == key)
@@ -551,7 +554,7 @@ async def plugin_oauth_start(request: Request, plugin_id: str):
             context_for(plugin), callback_url, state
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=error_summary(exc, "无法开始插件授权")) from None
     request.session[f"plugin_oauth_{plugin_id}"] = {
         "state": state,
         "data": state_data,

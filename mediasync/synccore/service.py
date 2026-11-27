@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from mediasync import db
+from mediasync.errors import error_summary
 from mediasync.models import (
     AnnotationRequest,
     ExternalId,
@@ -13,7 +14,7 @@ from mediasync.models import (
 )
 from mediasync.synccore.id_database import STANDARD_EXTERNAL_ID_PROVIDERS
 from mediasync.synccore.plugin_loader import context_for, discover, is_enabled
-from mediasync.synccore.tmdb import TMDBClient
+from mediasync.synccore.tmdb import MediaResolutionError, TMDBClient
 
 
 def _standard_external_ids(
@@ -71,6 +72,7 @@ def standardize(event: MediaEvent, media: ResolvedMedia) -> AnnotationRequest:
             season_number=media.season_number,
             episode_number=media.episode_number,
             is_last_episode=media.is_last_episode,
+            is_season_finale=media.is_season_finale,
         ),
         status=status,
         rating=event.rating if event.event_type == "rating.changed" else None,
@@ -78,6 +80,11 @@ def standardize(event: MediaEvent, media: ResolvedMedia) -> AnnotationRequest:
 
 
 async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
+    async with db.delivery_lock(event.idempotency_key):
+        return await _deliver(event, raw_text)
+
+
+async def _deliver(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
     delivery_id, created = db.begin_delivery(
         {
             "event_key": event.idempotency_key,
@@ -134,7 +141,9 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
     try:
         media = await TMDBClient(api_token).resolve(event)
     except Exception as exc:
-        message = f"媒体 ID 解析失败：{exc}"
+        message = error_summary(exc, "媒体 ID 解析失败")
+        if isinstance(exc, MediaResolutionError):
+            message = f"媒体 ID 解析失败：{exc}"
         db.finish_delivery(delivery_id, "failed", message)
         return False, message
 
@@ -145,48 +154,48 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
     results: list[MarkerResult] = []
     plugin_logs: list[dict[str, object]] = []
     plugins, plugin_problems = discover()
+    eligible = {}
+    names = {}
+    capabilities = request.capabilities()
     for plugin in plugins:
         manifest = plugin.manifest
-        plugin_name = getattr(manifest, "name", manifest.plugin_id)
+        names[manifest.plugin_id] = getattr(manifest, "name", manifest.plugin_id)
+        reason = None
         if not is_enabled(manifest.plugin_id):
-            plugin_logs.append(
-                {
-                    "service": manifest.plugin_id,
-                    "name": plugin_name,
-                    "status": None,
-                    "content": "插件未启用",
-                }
-            )
-            continue
-        if not (manifest.capabilities & request.capabilities()):
-            plugin_logs.append(
-                {
-                    "service": manifest.plugin_id,
-                    "name": plugin_name,
-                    "status": None,
-                    "content": "插件不支持该动作",
-                }
-            )
-            continue
-        try:
-            result = await plugin.mark(request, context_for(plugin))
-            if result.service != manifest.plugin_id:
-                raise RuntimeError(
-                    f"插件返回的 service={result.service!r} 与 plugin_id 不一致"
-                )
-            results.append(result)
-        except Exception as exc:
-            results.append(MarkerResult(manifest.plugin_id, "failed", f"插件异常：{exc}"))
-        result = results[-1]
-        plugin_logs.append(
-            {
-                "service": result.service,
-                "name": plugin_name,
-                "status": result.status,
-                "content": result.content,
-                "item_uuid": result.item_uuid,
-            }
-        )
+            reason = "插件未启用"
+        elif not (manifest.capabilities & capabilities):
+            reason = "插件不支持该动作"
+        if reason:
+            plugin_logs.append({
+                "service": manifest.plugin_id, "name": names[manifest.plugin_id],
+                "status": None, "content": reason,
+            })
+        else:
+            eligible[manifest.plugin_id] = plugin
+
+    targets = db.delivery_targets(event.idempotency_key, list(eligible))
+    plugin_logs = [entry for entry in plugin_logs if entry["service"] not in targets]
+    for service, previous in targets.items():
+        plugin = eligible.get(service)
+        if previous in ("success", "ignored"):
+            result = MarkerResult(service, previous, "沿用此前的处理结果")
+        elif plugin is None:
+            result = MarkerResult(service, "failed", "原投递目标当前不可用")
+        else:
+            try:
+                result = await plugin.mark(request, context_for(plugin))
+                if result.service != service:
+                    raise ValueError("插件返回了错误的服务标识")
+                if result.status == "failed":
+                    result = MarkerResult(service, "failed", error_summary(result.content, "插件处理失败"))
+            except Exception as exc:
+                result = MarkerResult(service, "failed", error_summary(exc, "插件处理失败"))
+            db.record_target(event.idempotency_key, service, result.status)
+        results.append(result)
+        plugin_logs.append({
+            "service": service, "name": names.get(service, service),
+            "status": result.status, "content": result.content, "item_uuid": result.item_uuid,
+        })
 
     policy = {
         "schema_version": request.schema_version,
@@ -202,6 +211,7 @@ async def process(event: MediaEvent, raw_text: str) -> tuple[bool, str]:
         "season": request.media.season_number,
         "episode": request.media.episode_number,
         "is_last_episode": request.media.is_last_episode,
+        "is_season_finale": request.media.is_season_finale,
         "rating": request.rating,
     }
     if not results:
