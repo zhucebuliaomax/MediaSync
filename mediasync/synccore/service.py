@@ -11,6 +11,7 @@ from mediasync.models import (
     ResolvedMedia,
     StandardMedia,
 )
+from mediasync.synccore.id_database import STANDARD_EXTERNAL_ID_PROVIDERS
 from mediasync.synccore.plugin_loader import context_for, discover, is_enabled
 from mediasync.synccore.tmdb import TMDBClient
 
@@ -18,21 +19,30 @@ from mediasync.synccore.tmdb import TMDBClient
 def _standard_external_ids(
     event: MediaEvent, media: ResolvedMedia
 ) -> tuple[ExternalId, ...]:
-    """Expose every resolved provider ID while keeping stable IMDb/TMDB entries."""
+    """Expose all known ID slots plus any additional IDs returned by a source."""
     all_ids = (*media.external_ids, *event.external_ids)
-    imdb_id = next(
-        (item.value for item in all_ids if item.provider.casefold() == "imdb"), ""
-    )
+    known_values: dict[str, str] = {}
+    for item in all_ids:
+        provider = item.provider.casefold()
+        if item.value and provider not in known_values:
+            known_values[provider] = item.value
+    known_values["tmdb"] = str(media.tmdb_id)
     values = (
-        ExternalId("imdb", imdb_id),
-        ExternalId("tmdb", str(media.tmdb_id)),
-        *(item for item in all_ids if item.provider.casefold() not in {"imdb", "tmdb"}),
+        *(
+            ExternalId(provider, known_values.get(provider, ""))
+            for provider in STANDARD_EXTERNAL_ID_PROVIDERS
+        ),
+        *(
+            item
+            for item in all_ids
+            if item.provider.casefold() not in STANDARD_EXTERNAL_ID_PROVIDERS
+        ),
     )
     seen: set[tuple[str, str]] = set()
     result: list[ExternalId] = []
     for item in values:
         key = (item.provider.casefold(), item.value)
-        if (item.value or item.provider == "imdb") and key not in seen:
+        if key not in seen:
             seen.add(key)
             result.append(ExternalId(key[0], item.value))
     return tuple(result)

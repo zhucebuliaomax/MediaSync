@@ -24,6 +24,11 @@ def test_standardize_always_outputs_tmdb_and_imdb_ids():
     assert request.media.external_ids == (
         ExternalId("imdb", ""),
         ExternalId("tmdb", "100"),
+        ExternalId("tvdb", ""),
+        ExternalId("wikidata", ""),
+        ExternalId("douban", ""),
+        ExternalId("bangumi", ""),
+        ExternalId("letterboxd", ""),
     )
 
 
@@ -50,6 +55,11 @@ def test_standardize_preserves_source_imdb_and_uses_resolved_tmdb_id():
     assert request.media.external_ids == (
         ExternalId("imdb", "tt1234567"),
         ExternalId("tmdb", "100"),
+        ExternalId("tvdb", ""),
+        ExternalId("wikidata", ""),
+        ExternalId("douban", ""),
+        ExternalId("bangumi", ""),
+        ExternalId("letterboxd", ""),
     )
 
 
@@ -71,7 +81,9 @@ def test_standardize_outputs_all_resolved_platform_ids():
         external_ids=(
             ExternalId("imdb", "tt1234567"),
             ExternalId("douban", "42"),
+            ExternalId("bangumi", "253"),
             ExternalId("wikidata", "Q1"),
+            ExternalId("facebook", "movie-page"),
         ),
     )
 
@@ -80,8 +92,12 @@ def test_standardize_outputs_all_resolved_platform_ids():
     assert request.media.external_ids == (
         ExternalId("imdb", "tt1234567"),
         ExternalId("tmdb", "100"),
-        ExternalId("douban", "42"),
+        ExternalId("tvdb", ""),
         ExternalId("wikidata", "Q1"),
+        ExternalId("douban", "42"),
+        ExternalId("bangumi", "253"),
+        ExternalId("letterboxd", ""),
+        ExternalId("facebook", "movie-page"),
     )
 
 

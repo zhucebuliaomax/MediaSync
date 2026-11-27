@@ -33,7 +33,17 @@ PROPERTY_PROVIDER = {
     12397: "tvdb",
     7043: "tvdb",
     6127: "letterboxd",
+    5732: "bangumi",
 }
+STANDARD_EXTERNAL_ID_PROVIDERS = (
+    "imdb",
+    "tmdb",
+    "tvdb",
+    "wikidata",
+    "douban",
+    "bangumi",
+    "letterboxd",
+)
 WORK_TMDB_PROPERTY = {"movie": 4947, "show": 4983}
 LOOKUP_PROPERTIES = {
     "movie": {"imdb": (345,), "tmdb": (4947,), "tvdb": (12196,)},

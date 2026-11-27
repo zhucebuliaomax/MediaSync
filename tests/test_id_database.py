@@ -21,6 +21,7 @@ def make_database(path):
                 (4947, "550", 190050),
                 (12196, "401", 190050),
                 (6127, "fight-club", 190050),
+                (5732, "253", 190050),
             ],
         )
 
@@ -54,6 +55,7 @@ def test_local_database_returns_every_identifier_for_one_work(tmp_path):
         ExternalId("tmdb", "550"),
         ExternalId("tvdb", "401"),
         ExternalId("letterboxd", "fight-club"),
+        ExternalId("bangumi", "253"),
     }
 
 
@@ -70,6 +72,7 @@ async def test_resolver_uses_local_database_without_tmdb_token(tmp_path):
     assert resolved.tmdb_id == 550
     assert ExternalId("douban", "1292001") in resolved.external_ids
     assert ExternalId("letterboxd", "fight-club") in resolved.external_ids
+    assert ExternalId("bangumi", "253") in resolved.external_ids
 
 
 @pytest.mark.asyncio
